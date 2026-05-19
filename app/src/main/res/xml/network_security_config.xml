@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Network Security Configuration
+    ─────────────────────────────────────────────────────────────────────────
+    Allows cleartext (HTTP) traffic ONLY to the Android Emulator's special
+    loopback alias 10.0.2.2, which maps to your development laptop's
+    localhost. All other connections are restricted to HTTPS.
+
+    Reference: https://developer.android.com/training/articles/security-config
+-->
+<network-security-config>
+
+    <!-- Allow cleartext only to the emulator's host loopback -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+
+    <!-- All other domains must use HTTPS (secure default) -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+</network-security-config>

@@ -1,0 +1,16 @@
+# ── Web framework ─────────────────────────────────────────────────────────────
+fastapi==0.115.6            # ASGI web framework
+uvicorn[standard]==0.32.1   # ASGI server (includes websockets + httptools)
+
+# ── HTTP client (async, used to query VirusTotal) ──────────────────────────────
+httpx==0.28.1               # Async HTTP client (replaces requests for asyncio code)
+
+# ── Data validation & settings ────────────────────────────────────────────────
+pydantic==2.10.3            # Runtime data validation (used by FastAPI)
+pydantic-settings==2.7.0    # Load settings from .env / environment variables
+python-dotenv==1.0.1        # Parse .env files (used internally by pydantic-settings)
+
+# ── Optional dev / debug tools ────────────────────────────────────────────────
+# Uncomment these when working locally:
+# httpie==3.2.4             # CLI HTTP client  — `http POST :8000/scan/hash sha256_hash=abc…`
+# rich==13.9.4              # Pretty logging output
