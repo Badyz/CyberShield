@@ -1,5 +1,6 @@
 package com.badruddin.fypcybershield.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.badruddin.fypcybershield.domain.model.Threat
@@ -7,19 +8,31 @@ import com.badruddin.fypcybershield.domain.model.ThreatSeverity
 
 /**
  * Room database entity — maps to the "threats" table.
- * Keep Android/Room annotations out of the domain layer.
+ *
+ * NOTE: Keep this in sync with the legacy ThreatDto from the backend.
+ * APK scan results go to [ScanLogEntity], not here.
+ * This table is reserved for threats fetched from GET /threats.
  */
 @Entity(tableName = "threats")
 data class ThreatEntity(
     @PrimaryKey(autoGenerate = true)
-    val id: Long = 0,
+    @ColumnInfo(name = "id")
+    val id: Long = 0L,
+
+    @ColumnInfo(name = "name")
     val name: String,
+
+    @ColumnInfo(name = "description")
     val description: String,
-    val severity: String,          // stored as string; cast on read
-    val timestamp: Long
+
+    @ColumnInfo(name = "severity")
+    val severity: String,   // Stored as name string (LOW / MEDIUM / HIGH / CRITICAL)
+
+    @ColumnInfo(name = "timestamp")
+    val timestamp: Long = System.currentTimeMillis()
 )
 
-// ── Mappers ──────────────────────────────────────────────────────────────────
+// ── Mappers ───────────────────────────────────────────────────────────────────
 
 fun ThreatEntity.toDomain(): Threat = Threat(
     id          = id,

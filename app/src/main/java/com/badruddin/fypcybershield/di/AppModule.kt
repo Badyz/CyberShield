@@ -90,6 +90,16 @@ object AppModule {
             CyberShieldDatabase.DATABASE_NAME
         )
         .addMigrations(CyberShieldDatabase.MIGRATION_1_2)
+        // ── Development safety net ────────────────────────────────────────────
+        // If the on-device database schema doesn't match the current entity
+        // definitions (e.g. after reverting ThreatEntity from 8 → 5 columns),
+        // Room will automatically wipe and recreate the database instead of
+        // crashing with IllegalStateException.
+        //
+        // IMPORTANT: Remove this line before releasing to production — it
+        // silently deletes all user data when a schema mismatch is detected.
+        // Replace with a proper Migration object instead.
+        .fallbackToDestructiveMigration()
         .build()
 
     // ── DAO providers (one per table) ─────────────────────────────────────────

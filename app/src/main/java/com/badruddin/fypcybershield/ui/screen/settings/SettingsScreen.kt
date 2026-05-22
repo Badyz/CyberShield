@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.rounded.Api
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,9 +70,12 @@ import com.badruddin.fypcybershield.ui.theme.CyberRed
 import com.badruddin.fypcybershield.ui.theme.CyberSurface
 import com.badruddin.fypcybershield.ui.theme.CyberSurfaceVariant
 import com.badruddin.fypcybershield.ui.theme.CyberTextMuted
+import com.badruddin.fypcybershield.data.remote.dto.MlStatusDto
+import com.badruddin.fypcybershield.ui.theme.CyberSurface2
 import com.badruddin.fypcybershield.ui.theme.CyberTextPrimary
 import com.badruddin.fypcybershield.ui.theme.CyberTextSecondary
 import com.badruddin.fypcybershield.ui.viewmodel.ConnectionStatus
+import com.badruddin.fypcybershield.ui.viewmodel.MlMetricsState
 import com.badruddin.fypcybershield.ui.viewmodel.SettingsViewModel
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -83,6 +90,7 @@ fun SettingsScreen(
     val whitelistCount   by viewModel.whitelistCount.collectAsStateWithLifecycle()
     val toastMessage     by viewModel.toastMessage.collectAsStateWithLifecycle()
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
+    val mlMetricsState   by viewModel.mlMetricsState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -177,6 +185,19 @@ fun SettingsScreen(
 
             item { SectionDivider() }
 
+            // ── ML Engine (Objective 2) ───────────────────────────────────
+            item { SectionHeader("ML Detection Engine") }
+
+            item {
+                MlEngineCard(
+                    state    = mlMetricsState,
+                    onLoad   = viewModel::fetchMlMetrics,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
+            item { SectionDivider() }
+
             // ── Data Management ──────────────────────────────────────────
             item { SectionHeader("Data Management") }
 
@@ -247,6 +268,265 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+}
+
+// ─────────────────────────────────────────────���───────────────────────────────
+// ML Engine card — Objective 2: RF vs LR vs SVM comparison
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun MlEngineCard(
+    state: MlMetricsState,
+    onLoad: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors   = CardDefaults.cardColors(containerColor = CyberSurface),
+        shape    = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+
+            // Header row
+            Row(
+                modifier          = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(CyberCyan.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector        = Icons.Rounded.AutoGraph,
+                        contentDescription = null,
+                        tint               = CyberCyan,
+                        modifier           = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text       = "Algorithm Comparison",
+                        fontSize   = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color      = CyberTextPrimary
+                    )
+                    Text(
+                        text     = "Random Forest  •  Logistic Regression  •  SVM",
+                        fontSize = 11.sp,
+                        color    = CyberTextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            when (state) {
+                is MlMetricsState.Idle -> {
+                    ActionButton(
+                        label   = "Load Metrics",
+                        color   = CyberCyan,
+                        enabled = true,
+                        onClick = onLoad
+                    )
+                }
+
+                is MlMetricsState.Loading -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier  = Modifier.size(18.dp),
+                            color     = CyberCyan,
+                            strokeCap = StrokeCap.Round
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text     = "Fetching ML metrics…",
+                            fontSize = 13.sp,
+                            color    = CyberTextMuted
+                        )
+                    }
+                }
+
+                is MlMetricsState.Error -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector        = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint               = CyberRed,
+                            modifier           = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text     = state.message,
+                            fontSize = 12.sp,
+                            color    = CyberRed,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ActionButton(
+                        label   = "Retry",
+                        color   = CyberAmber,
+                        enabled = true,
+                        onClick = onLoad
+                    )
+                }
+
+                is MlMetricsState.Loaded -> {
+                    MlMetricsTable(dto = state.dto)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ActionButton(
+                        label   = "Refresh",
+                        color   = CyberCyan,
+                        enabled = true,
+                        onClick = onLoad
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MlMetricsTable(dto: MlStatusDto) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+
+        // Dataset info
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            MetaBadge(label = "Dataset", value = "${dto.datasetSize} samples")
+            MetaBadge(label = "Features", value = "${dto.featureCount} extracted")
+            val trainedLabel = if (dto.isTrained) "Ready" else "Training…"
+            val trainedColor = if (dto.isTrained) CyberGreen else CyberAmber
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(trainedColor.copy(alpha = 0.12f))
+                    .border(0.5.dp, trainedColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(text = trainedLabel, fontSize = 10.sp, color = trainedColor)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // Best model banner
+        if (dto.isTrained && dto.bestModel.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CyberGreen.copy(alpha = 0.08f))
+                    .border(0.5.dp, CyberGreen.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector        = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint               = CyberGreen,
+                    modifier           = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text       = "Best model: ${dto.bestModel}",
+                    fontSize   = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color      = CyberGreen
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        // Column headers
+        if (dto.models.isNotEmpty()) {
+            HorizontalDivider(color = CyberSurface2)
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text("Model",     fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(1.7f))
+                Text("Acc",       fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(0.7f))
+                Text("Prec",      fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(0.7f))
+                Text("F1",        fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(0.7f))
+                Text("Train(ms)", fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(1.1f))
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            HorizontalDivider(color = CyberSurface2)
+        }
+
+        dto.models.forEach { model ->
+            val isBest = model.modelName == dto.bestModel
+            val rowColor = if (isBest) CyberGreen else CyberTextSecondary
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier          = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Shortened name
+                val shortName = when {
+                    model.modelName.contains("Forest")     -> "Rand. Forest"
+                    model.modelName.contains("Logistic")   -> "Log. Reg."
+                    model.modelName.contains("Vector")     -> "SVM"
+                    else                                   -> model.modelName
+                }
+                Row(
+                    modifier          = Modifier.weight(1.7f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isBest) {
+                        Icon(
+                            imageVector        = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint               = CyberGreen,
+                            modifier           = Modifier.size(10.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(
+                        text       = shortName,
+                        fontSize   = 11.sp,
+                        fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Normal,
+                        color      = rowColor
+                    )
+                }
+                Text(
+                    text     = "${(model.accuracy * 100).toInt()}%",
+                    fontSize = 11.sp, color = rowColor,
+                    modifier = Modifier.weight(0.7f)
+                )
+                Text(
+                    text     = "${(model.precision * 100).toInt()}%",
+                    fontSize = 11.sp, color = rowColor,
+                    modifier = Modifier.weight(0.7f)
+                )
+                Text(
+                    text     = "${(model.f1Score * 100).toInt()}%",
+                    fontSize = 11.sp, color = rowColor,
+                    modifier = Modifier.weight(0.7f)
+                )
+                Text(
+                    text     = "${model.trainTimeMs.toInt()}",
+                    fontSize = 11.sp, color = rowColor,
+                    modifier = Modifier.weight(1.1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaBadge(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text = label, fontSize = 9.sp,  color = CyberTextMuted)
+        Text(text = value, fontSize = 11.sp, color = CyberCyan, fontWeight = FontWeight.SemiBold)
     }
 }
 

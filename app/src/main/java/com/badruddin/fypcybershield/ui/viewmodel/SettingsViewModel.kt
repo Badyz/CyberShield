@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.badruddin.fypcybershield.data.local.dao.ScanLogDao
 import com.badruddin.fypcybershield.data.local.dao.UserWhitelistDao
 import com.badruddin.fypcybershield.data.remote.api.CyberShieldApiService
+import com.badruddin.fypcybershield.data.remote.dto.MlStatusDto
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+/** Represents the live state of the ML model comparison fetch. */
+sealed class MlMetricsState {
+    data object Idle                         : MlMetricsState()
+    data object Loading                      : MlMetricsState()
+    data class  Loaded(val dto: MlStatusDto) : MlMetricsState()
+    data class  Error(val message: String)   : MlMetricsState()
+}
 
 /** Represents the live state of the backend connectivity test. */
 sealed class ConnectionStatus {
@@ -53,6 +62,10 @@ class SettingsViewModel @Inject constructor(
     private val _connectionStatus = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Idle)
     val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
 
+    /** Live state for the ML model comparison metrics fetch. */
+    private val _mlMetricsState = MutableStateFlow<MlMetricsState>(MlMetricsState.Idle)
+    val mlMetricsState: StateFlow<MlMetricsState> = _mlMetricsState.asStateFlow()
+
     // ── Actions ───────────────────────────────────────────────────────────────
 
     /**
@@ -71,6 +84,25 @@ class SettingsViewModel @Inject constructor(
             } catch (e: Exception) {
                 _connectionStatus.value = ConnectionStatus.Failure(
                     e.localizedMessage ?: "Could not reach backend"
+                )
+            }
+        }
+    }
+
+    /**
+     * Fetch ML model comparison metrics from GET /api/v1/ml/status.
+     * Updates [mlMetricsState] with the comparison table for RF, LR, and SVM.
+     */
+    fun fetchMlMetrics() {
+        if (_mlMetricsState.value is MlMetricsState.Loading) return
+        viewModelScope.launch {
+            _mlMetricsState.value = MlMetricsState.Loading
+            try {
+                val dto = apiService.getMlStatus()
+                _mlMetricsState.value = MlMetricsState.Loaded(dto)
+            } catch (e: Exception) {
+                _mlMetricsState.value = MlMetricsState.Error(
+                    e.localizedMessage ?: "Could not fetch ML metrics"
                 )
             }
         }

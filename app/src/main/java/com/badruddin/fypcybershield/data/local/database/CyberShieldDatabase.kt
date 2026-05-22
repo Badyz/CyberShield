@@ -3,6 +3,7 @@ package com.badruddin.fypcybershield.data.local.database
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.room.TypeConverters
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.badruddin.fypcybershield.data.local.dao.ScanLogDao
 import com.badruddin.fypcybershield.data.local.dao.ThreatDao
@@ -42,6 +43,7 @@ import com.badruddin.fypcybershield.data.local.entity.UserWhitelistEntity
     version      = 2,
     exportSchema = false        // set to true in production to keep schema history
 )
+@TypeConverters(Converters::class)
 abstract class CyberShieldDatabase : RoomDatabase() {
 
     // ── DAO accessors (one per table) ─────────────────────────────────────────

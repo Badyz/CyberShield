@@ -3,6 +3,7 @@ package com.badruddin.fypcybershield.utils
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.PackageInfo
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,6 +41,19 @@ object ApkScannerUtils {
             val isUpdatedSystemApp = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
             
             !isSystemApp && !isUpdatedSystemApp
+        }
+    }
+    fun getApkPermissions(context: Context, apkPath: String): List<String> {
+        val packageManager = context.packageManager
+        return try {
+            // GET_PERMISSIONS flag tells Android to extract the permissions list
+            val packageInfo: PackageInfo? = packageManager.getPackageArchiveInfo(
+                apkPath,
+                PackageManager.GET_PERMISSIONS
+            )
+            packageInfo?.requestedPermissions?.toList() ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
         }
     }
 

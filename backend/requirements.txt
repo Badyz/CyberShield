@@ -2,13 +2,19 @@
 fastapi==0.115.6            # ASGI web framework
 uvicorn[standard]==0.32.1   # ASGI server (includes websockets + httptools)
 
-# ── HTTP client (async, used to query VirusTotal) ──────────────────────────────
+# ── HTTP client (async, used to query VirusTotal) ─────────────────────────────
 httpx==0.28.1               # Async HTTP client (replaces requests for asyncio code)
 
 # ── Data validation & settings ────────────────────────────────────────────────
 pydantic==2.10.3            # Runtime data validation (used by FastAPI)
 pydantic-settings==2.7.0    # Load settings from .env / environment variables
 python-dotenv==1.0.1        # Parse .env files (used internally by pydantic-settings)
+
+# ── Machine Learning — Objective 2: RF vs LR vs SVM comparison ───────────────
+scikit-learn==1.5.2         # RandomForestClassifier, LogisticRegression, SVC, metrics
+numpy==1.26.4               # Numerical arrays for feature vectors + dataset generation
+pandas==2.2.3               # Optional: load training data from CSV if available
+joblib==1.4.2               # Model serialisation (.pkl persistence between restarts)
 
 # ── Optional dev / debug tools ────────────────────────────────────────────────
 # Uncomment these when working locally:

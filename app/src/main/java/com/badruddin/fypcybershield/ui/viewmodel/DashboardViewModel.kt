@@ -11,6 +11,7 @@ import com.badruddin.fypcybershield.data.remote.dto.HashScanRequest
 import com.badruddin.fypcybershield.domain.model.ScanResult
 import com.badruddin.fypcybershield.domain.model.ThreatSeverity
 import com.badruddin.fypcybershield.utils.ApkScannerUtils
+import com.badruddin.fypcybershield.utils.SecurityConstants
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -55,8 +56,8 @@ data class ActivityItem(
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
     private val apiService: CyberShieldApiService,
+    @ApplicationContext private val context: Context,
     private val scanLogDao: ScanLogDao,
     private val userWhitelistDao: UserWhitelistDao
 ) : ViewModel() {
@@ -152,6 +153,11 @@ class DashboardViewModel @Inject constructor(
                         total          = total,
                         currentPackage = appInfo.packageName
                     )
+                    // Check for dangerous permissions — used to upgrade scan verdict to SUSPICIOUS
+                    val permissions = ApkScannerUtils.getApkPermissions(context, appInfo.sourceDir)
+                    val hasHighRiskPermissions = permissions.any {
+                        SecurityConstants.DANGEROUS_PERMISSIONS.contains(it)
+                    }
 
                     try {
                         // a. Compute SHA-256 (IO-bound, 8 KB chunked)
@@ -166,11 +172,15 @@ class DashboardViewModel @Inject constructor(
                             )
                         )
 
-                        // c. Persist result
+                        // c. Determine verdict — upgrade CLEAN → SUSPICIOUS when
+                        //    dangerous permissions are present (defence-in-depth)
                         val verdict = when (response.verdict.uppercase()) {
                             "MALICIOUS"  -> ScanResult.MALICIOUS.name
                             "SUSPICIOUS" -> ScanResult.SUSPICIOUS.name
-                            "CLEAN"      -> ScanResult.CLEAN.name
+                            "CLEAN"      -> if (hasHighRiskPermissions)
+                                                ScanResult.SUSPICIOUS.name
+                                            else
+                                                ScanResult.CLEAN.name
                             else         -> ScanResult.ERROR.name
                         }
                         scanLogDao.insertScanLog(
@@ -188,7 +198,7 @@ class DashboardViewModel @Inject constructor(
 
                     } catch (e: CancellationException) {
                         throw e   // propagate so the outer try-catch resets state
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         // Individual app scan failed — log it and continue
                         scanLogDao.insertScanLog(
                             ScanLogEntity(

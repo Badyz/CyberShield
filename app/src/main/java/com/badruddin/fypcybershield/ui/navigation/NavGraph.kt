@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -28,6 +29,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import com.badruddin.fypcybershield.ui.screen.dashboard.DashboardScreen
 import com.badruddin.fypcybershield.ui.screen.history.ScanHistoryScreen
 import com.badruddin.fypcybershield.ui.screen.settings.SettingsScreen
+import com.badruddin.fypcybershield.ui.screen.urlscanner.UrlScannerScreen
 import com.badruddin.fypcybershield.ui.screen.whitelist.WhitelistScreen
 import com.badruddin.fypcybershield.ui.theme.CyberBackground
 import com.badruddin.fypcybershield.ui.theme.CyberCyan
@@ -35,18 +37,19 @@ import com.badruddin.fypcybershield.ui.theme.CyberSurface
 import com.badruddin.fypcybershield.ui.theme.CyberTextMuted
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Screen routes — sealed for type-safety
+// Screen routes
 // ─────────────────────────────────────────────────────────────────────────────
 
 sealed class Screen(val route: String) {
-    data object Dashboard : Screen("dashboard")
-    data object History   : Screen("history")
-    data object Whitelist : Screen("whitelist")
-    data object Settings  : Screen("settings")
+    data object Dashboard  : Screen("dashboard")
+    data object History    : Screen("history")
+    data object UrlScanner : Screen("url_scanner")
+    data object Whitelist  : Screen("whitelist")
+    data object Settings   : Screen("settings")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Bottom navigation items descriptor
+// Bottom navigation items
 // ─────────────────────────────────────────────────────────────────────────────
 
 private data class BottomNavItem(
@@ -56,14 +59,15 @@ private data class BottomNavItem(
 )
 
 private val bottomNavItems = listOf(
-    BottomNavItem(Screen.Dashboard, "Shield",   Icons.Rounded.Shield),
-    BottomNavItem(Screen.History,   "History",  Icons.Rounded.History),
-    BottomNavItem(Screen.Whitelist, "Whitelist",Icons.Rounded.VerifiedUser),
-    BottomNavItem(Screen.Settings,  "Settings", Icons.Rounded.Settings)
+    BottomNavItem(Screen.Dashboard,  "Shield",   Icons.Rounded.Shield),
+    BottomNavItem(Screen.History,    "History",  Icons.Rounded.History),
+    BottomNavItem(Screen.UrlScanner, "URL Scan", Icons.Rounded.Language),
+    BottomNavItem(Screen.Whitelist,  "Whitelist",Icons.Rounded.VerifiedUser),
+    BottomNavItem(Screen.Settings,   "Settings", Icons.Rounded.Settings)
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// NavGraph — root composable wired with Scaffold + bottom nav
+// NavGraph
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
@@ -78,8 +82,6 @@ fun NavGraph(navController: NavHostController) {
                 currentRoute = currentRoute,
                 onItemClick  = { item ->
                     navController.navigate(item.screen.route) {
-                        // Pop up to the start destination so the back-stack
-                        // doesn't grow unboundedly on repeated tab taps
                         popUpTo(navController.graph.findStartDestination().id) {
                             saveState = true
                         }
@@ -116,6 +118,10 @@ fun NavGraph(navController: NavHostController) {
 
             composable(Screen.History.route) {
                 ScanHistoryScreen()
+            }
+
+            composable(Screen.UrlScanner.route) {
+                UrlScannerScreen()
             }
 
             composable(Screen.Whitelist.route) {

@@ -3,7 +3,10 @@ package com.badruddin.fypcybershield.data.remote.api
 import com.badruddin.fypcybershield.data.remote.dto.AnalyseRequestDto
 import com.badruddin.fypcybershield.data.remote.dto.HashScanRequest
 import com.badruddin.fypcybershield.data.remote.dto.HashScanResponse
+import com.badruddin.fypcybershield.data.remote.dto.MlStatusDto
 import com.badruddin.fypcybershield.data.remote.dto.ThreatDto
+import com.badruddin.fypcybershield.data.remote.dto.UrlScanRequest
+import com.badruddin.fypcybershield.data.remote.dto.UrlScanResponse
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
@@ -64,6 +67,17 @@ interface CyberShieldApiService {
     @POST("scan/hash")
     suspend fun scanHash(@Body request: HashScanRequest): HashScanResponse
 
+    @POST("api/v1/scan/url")
+    suspend fun scanUrl(@Body request: UrlScanRequest): UrlScanResponse
+
+    /**
+     * Fetch ML model comparison metrics for all three candidate algorithms
+     * (Random Forest, Logistic Regression, Support Vector Machine).
+     * Displayed in the Settings screen — Objective 2 of the FYP.
+     */
+    @GET("api/v1/ml/status")
+    suspend fun getMlStatus(): MlStatusDto
+
     // ── POST /analyse ─────────────────────────────────────────────────────────
 
     /**
@@ -74,4 +88,5 @@ interface CyberShieldApiService {
      */
     @POST("analyse")
     suspend fun analyseTarget(@Body request: AnalyseRequestDto): ThreatDto
+
 }
