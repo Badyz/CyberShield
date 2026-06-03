@@ -2,20 +2,27 @@
 <!--
     Network Security Configuration
     ─────────────────────────────────────────────────────────────────────────
-    Allows cleartext (HTTP) traffic ONLY to the Android Emulator's special
-    loopback alias 10.0.2.2, which maps to your development laptop's
-    localhost. All other connections are restricted to HTTPS.
+    Allows cleartext (HTTP) traffic to:
+      • 10.0.2.2        — Android Emulator's loopback alias for host localhost
+      • 192.168.1.111   — Developer laptop's LAN IP for physical device testing
+
+    All other traffic is restricted to HTTPS.
 
     Reference: https://developer.android.com/training/articles/security-config
 -->
 <network-security-config>
 
-    <!-- Allow cleartext only to the emulator's host loopback -->
+    <!-- Allow cleartext to the emulator host-loopback alias -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">10.0.2.2</domain>
     </domain-config>
 
-    <!-- All other domains must use HTTPS (secure default) -->
+    <!-- Allow cleartext to the developer laptop's LAN IP (physical device) -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.1.111</domain>
+    </domain-config>
+
+    <!-- All other domains must use HTTPS -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />

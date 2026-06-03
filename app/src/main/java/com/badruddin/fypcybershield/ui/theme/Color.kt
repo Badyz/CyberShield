@@ -6,8 +6,8 @@ import androidx.compose.ui.graphics.Color
 val CyberBlack          = Color(0xFF060912)
 val CyberBackground     = Color(0xFF0A0F1E)
 val CyberSurface        = Color(0xFF111827)
-val CyberSurface2       = Color(0xFF1C2539)   // alias — used for inner card backgrounds / track colors
 val CyberSurfaceVariant = Color(0xFF1C2539)
+val CyberSurface2       = Color(0xFF1C2539)   // alias — used as inner card / progress track
 val CyberBorder         = Color(0xFF252F45)
 
 // ── Primary accent — electric cyan ───────────────────────────────────────────

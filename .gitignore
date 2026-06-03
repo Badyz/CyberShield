@@ -13,25 +13,3 @@
 .externalNativeBuild
 .cxx
 local.properties
-
-# ── Python backend ────────────────────────────────────────────────────────────
-# Virtual environment — never commit (hundreds of MB, machine-specific)
-backend/venv/
-
-# Compiled Python bytecode
-**/__pycache__/
-*.pyc
-*.pyo
-
-# Trained ML model binary — regenerated automatically on server startup
-backend/best_model.pkl
-
-# ── Secrets — NEVER commit these ─────────────────────────────────────────────
-# Contains your VirusTotal API key
-.env
-backend/.env
-
-# ── Android build outputs ─────────────────────────────────────────────────────
-app/build/
-*.apk
-*.aab

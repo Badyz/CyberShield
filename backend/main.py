@@ -3,11 +3,10 @@ main.py — CyberShield FastAPI backend.
 
 Endpoints
 ─────────
-  GET  /health              → service liveness + rate-limiter status
-  GET  /threats             → list of past scan results (stub)
-  POST /scan/hash           → VirusTotal APK hash scan (primary)
-  POST /analyse             → backward-compatible wrapper for Android client
-  POST /api/v1/scan/url     → ML phishing URL classifier
+  GET  /health          → service liveness + rate-limiter status
+  GET  /threats         → list of past scan results (stub — extend with DB)
+  POST /scan/hash       → VirusTotal hash scan (primary endpoint)
+  POST /analyse         → backward-compatible wrapper for the Android client
 
 Run
 ───
@@ -25,7 +24,7 @@ Android emulator connectivity
 ──────────────────────────────
   The emulator reaches the host machine via 10.0.2.2.
   Run the server on 0.0.0.0 (all interfaces) so it listens on that address.
-  Retrofit base URL must be:  http://10.0.2.2:8000/
+  The Retrofit base URL must be:  http://10.0.2.2:8000/
 """
 
 from __future__ import annotations
@@ -33,10 +32,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sqlite3
 import time
-import urllib.parse
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, List
+from pathlib import Path
+from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -50,8 +50,8 @@ from models import (
     HashScanRequest,
     HashScanResponse,
     HealthResponse,
-    ModelMetrics,
     MlStatusResponse,
+    ModelMetricsResponse,
     ThreatDto,
     ThreatSeverity,
     UrlScanRequest,
@@ -79,8 +79,205 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+SHA256_RE   = re.compile(r"^[a-fA-F0-9]{64}$")
+_DB_PATH    = Path(__file__).parent / "scan_cache.db"
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Local Threat Database (SQLite cache)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _init_db() -> None:
+    """Create the local scan cache table if it does not already exist."""
+    with sqlite3.connect(_DB_PATH) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS scan_cache (
+                sha256_hash      TEXT PRIMARY KEY,
+                verdict          TEXT NOT NULL,
+                threat_score     REAL NOT NULL,
+                malicious_count  INTEGER DEFAULT 0,
+                suspicious_count INTEGER DEFAULT 0,
+                harmless_count   INTEGER DEFAULT 0,
+                undetected_count INTEGER DEFAULT 0,
+                total_engines    INTEGER DEFAULT 0,
+                vt_permalink     TEXT DEFAULT '',
+                scan_date        INTEGER,
+                cached_at        INTEGER NOT NULL
+            )
+        """)
+        conn.commit()
+    logger.info("Local threat DB initialised at %s", _DB_PATH)
+
+
+def _cache_get(sha256_hash: str) -> Optional[Dict]:
+    """
+    Query the local cache for a previously-scanned hash.
+    Returns the cached row as a dict, or None if not found.
+    Cache entries expire after 7 days (604 800 seconds).
+    """
+    try:
+        with sqlite3.connect(_DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM scan_cache WHERE sha256_hash = ?",
+                (sha256_hash.lower(),)
+            ).fetchone()
+            if row is None:
+                return None
+            # Expire stale entries
+            age_secs = time.time() - row["cached_at"]
+            if age_secs > 7 * 24 * 3600:
+                conn.execute("DELETE FROM scan_cache WHERE sha256_hash = ?",
+                             (sha256_hash.lower(),))
+                conn.commit()
+                return None
+            return dict(row)
+    except Exception as exc:
+        logger.warning("Cache read error: %s", exc)
+        return None
+
+
+def _cache_put(result: "HashScanResponse") -> None:
+    """Insert or replace a scan result in the local cache."""
+    try:
+        with sqlite3.connect(_DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO scan_cache
+                    (sha256_hash, verdict, threat_score, malicious_count,
+                     suspicious_count, harmless_count, undetected_count,
+                     total_engines, vt_permalink, scan_date, cached_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                result.sha256_hash.lower(),
+                result.verdict.value if hasattr(result.verdict, "value") else str(result.verdict),
+                result.threat_score,
+                result.malicious_count,
+                result.suspicious_count,
+                result.harmless_count,
+                result.undetected_count,
+                result.total_engines,
+                result.vt_permalink,
+                result.scan_date,
+                int(time.time()),
+            ))
+            conn.commit()
+    except Exception as exc:
+        logger.warning("Cache write error: %s", exc)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Heuristic Permission Analysis
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Permissions that are individually high-risk
+_HIGH_RISK_PERMISSIONS = {
+    "android.permission.SEND_SMS",
+    "android.permission.READ_SMS",
+    "android.permission.RECEIVE_SMS",
+    "android.permission.READ_CONTACTS",
+    "android.permission.READ_CALL_LOG",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.PROCESS_OUTGOING_CALLS",
+    "android.permission.BIND_DEVICE_ADMIN",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.CAMERA",
+}
+
+# App category name hints (keywords in package/APK name) mapped to their expected permissions
+# Key = keyword found in package name,  Value = set of permissions that are SUSPICIOUS for that type
+_SUSPICIOUS_COMBOS: Dict[str, set] = {
+    "flashlight": {
+        "android.permission.READ_CONTACTS",
+        "android.permission.SEND_SMS",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.ACCESS_FINE_LOCATION",
+    },
+    "torch": {
+        "android.permission.READ_CONTACTS",
+        "android.permission.SEND_SMS",
+    },
+    "calculator": {
+        "android.permission.READ_CONTACTS",
+        "android.permission.SEND_SMS",
+        "android.permission.RECORD_AUDIO",
+    },
+    "wallpaper": {
+        "android.permission.SEND_SMS",
+        "android.permission.READ_CONTACTS",
+    },
+    "battery": {
+        "android.permission.READ_CONTACTS",
+        "android.permission.SEND_SMS",
+    },
+    "cleaner": {
+        "android.permission.SEND_SMS",
+        "android.permission.READ_CONTACTS",
+        "android.permission.RECORD_AUDIO",
+    },
+}
+
+
+def _analyse_permissions(
+    permissions: List[str],
+    package_name: Optional[str],
+    current_verdict: str
+) -> str:
+    """
+    Heuristic permission analysis — architecture requirement:
+      "If the file is unknown to VirusTotal, the system runs a heuristic
+       analysis on the permission set (e.g., flagging a 'Flashlight' app
+       that requests sensitive 'Contact Access')."
+
+    Only runs when the VT verdict is UNKNOWN or CLEAN.
+    Returns an upgraded verdict: "SUSPICIOUS" if heuristics trigger.
+    """
+    if current_verdict in ("MALICIOUS",):
+        return current_verdict  # Don't downgrade a confirmed threat
+
+    if not permissions:
+        return current_verdict
+
+    perm_set = set(permissions)
+    high_risk_found = perm_set & _HIGH_RISK_PERMISSIONS
+    high_risk_count = len(high_risk_found)
+
+    # Rule 1: Excessively high number of high-risk permissions for an UNKNOWN app.
+    # Threshold is set high (≥8) so that legitimate apps with many permissions
+    # (social media, navigation, productivity) are NOT flagged.
+    # Only truly suspicious unknowns (10+ dangerous perms with no VT history) trigger.
+    if high_risk_count >= 8:
+        logger.info(
+            "Heuristic: %d high-risk permissions found → SUSPICIOUS  (%s)",
+            high_risk_count, package_name
+        )
+        return "SUSPICIOUS"
+
+    # Rule 2: App type vs permission mismatch (the "Flashlight + Contacts" example)
+    if package_name:
+        pkg_lower = package_name.lower()
+        for keyword, bad_perms in _SUSPICIOUS_COMBOS.items():
+            if keyword in pkg_lower:
+                matches = perm_set & bad_perms
+                if matches:
+                    logger.info(
+                        "Heuristic: '%s' app requests suspicious permissions %s → SUSPICIOUS",
+                        keyword, matches
+                    )
+                    return "SUSPICIOUS"
+
+    # Rule 3: SMS + Contacts + Location together = classic spyware pattern
+    spyware_indicators = {
+        "android.permission.SEND_SMS",
+        "android.permission.READ_CONTACTS",
+        "android.permission.ACCESS_FINE_LOCATION",
+    }
+    if spyware_indicators.issubset(perm_set):
+        logger.info("Heuristic: SMS+Contacts+Location combination → SUSPICIOUS  (%s)", package_name)
+        return "SUSPICIOUS"
+
+    return current_verdict
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Lifespan — startup / shutdown logic
@@ -88,6 +285,10 @@ SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """
+    Code before `yield` runs at startup; code after runs at shutdown.
+    Use this to open DB connections, warm caches, etc.
+    """
     logger.info("=" * 60)
     logger.info("  %s  v%s  starting up", settings.app_name, settings.app_version)
     logger.info("  VirusTotal rate limit : %d requests / 60 s",
@@ -96,16 +297,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 settings.host, settings.port)
     logger.info("=" * 60)
 
+    # Sanity-check: verify the API key is present (not necessarily valid).
     if not settings.vt_api_key:
         logger.critical(
             "VT_API_KEY is empty!  Set it in .env before making scan requests."
         )
 
+    # Initialise local threat database cache
+    _init_db()
+
     # Train ML models in the background (non-blocking)
     logger.info("ML engine: starting model training in background …")
     asyncio.create_task(ml_engine.train_async())
 
-    yield
+    yield   # ← server handles requests between yield and shutdown
 
     logger.info("CyberShield backend shutting down.")
 
@@ -118,16 +323,16 @@ app = FastAPI(
     title       = settings.app_name,
     version     = settings.app_version,
     description = (
-        "CyberShield local backend — analyses APK hashes via VirusTotal v3 "
-        "and URLs via an ML phishing classifier.\n\n"
+        "CyberShield local backend — analyses APK hashes via VirusTotal v3.\n\n"
         "Android emulator base URL: `http://10.0.2.2:8000/`"
     ),
     lifespan    = lifespan,
 )
 
+# Allow the Android emulator and any local browser to reach the API.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins  = ["*"],
+    allow_origins  = ["*"],   # tighten in production
     allow_methods  = ["*"],
     allow_headers  = ["*"],
 )
@@ -205,7 +410,9 @@ async def _vt_parse_handler(_: Request, exc: VirusTotalParseError) -> JSONRespon
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Routes
-# ───��─────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── GET /health ───────────────────────────────────────────────────────────────
 
 @app.get(
     "/health",
@@ -214,14 +421,19 @@ async def _vt_parse_handler(_: Request, exc: VirusTotalParseError) -> JSONRespon
     tags           = ["Monitoring"],
 )
 async def health_check() -> HealthResponse:
-    """Confirm the server is running and return the current rate-limiter config."""
+    """
+    Confirm the server is running and return the current rate-limiter config.
+    Useful for the Android app to ping before sending scan requests.
+    """
     return HealthResponse(
-        status                         = "ok",
-        version                        = settings.app_version,
-        vt_rate_limit_calls_per_minute = settings.vt_calls_per_minute,
-        queue_depth                    = rate_limiter.queue_depth,
+        status                          = "ok",
+        version                         = settings.app_version,
+        vt_rate_limit_calls_per_minute  = settings.vt_calls_per_minute,
+        queue_depth                     = rate_limiter.queue_depth,
     )
 
+
+# ── GET /threats ──────────────────────────────────────────────────────────────
 
 @app.get(
     "/threats",
@@ -230,9 +442,16 @@ async def health_check() -> HealthResponse:
     tags           = ["Threats"],
 )
 async def get_threats() -> List[ThreatDto]:
-    """Returns threats previously stored in the backend database (stub)."""
-    return []
+    """
+    Returns threats previously stored in the backend database.
 
+    TODO: replace this stub with a real DB query once you wire up
+          SQLAlchemy / a persistence layer on the Python side.
+    """
+    return []   # Android Room DB is the source of truth for now
+
+
+# ── POST /scan/hash ───────────────────────────────────────────────────────────
 
 @app.post(
     "/scan/hash",
@@ -240,19 +459,109 @@ async def get_threats() -> List[ThreatDto]:
     status_code    = status.HTTP_200_OK,
     summary        = "Scan an APK SHA-256 hash via VirusTotal",
     tags           = ["Scanning"],
+    responses      = {
+        400: {"model": ErrorDetail, "description": "Invalid SHA-256 format"},
+        429: {"model": ErrorDetail, "description": "VT rate limit exceeded"},
+        503: {"model": ErrorDetail, "description": "VirusTotal unreachable"},
+    },
 )
 async def scan_apk_hash(body: HashScanRequest) -> HashScanResponse:
     """
-    Primary APK scan endpoint.  Submits a SHA-256 hash to VirusTotal and
-    returns a threat score + verdict.  Requests are queued if the free-tier
-    rate limit (4 req / 60 s) is reached.
+    Primary scan endpoint called by the Android client.
+
+    ### Flow
+    1. Validates the `sha256_hash` field (must be 64 hex characters).
+    2. Waits for a VirusTotal rate-limit slot (≤ 4 requests / 60 s on free tier).
+       Concurrent requests are queued in FIFO order; the `queued_wait_secs`
+       field in the response tells the client how long it waited.
+    3. Queries `GET https://www.virustotal.com/api/v3/files/{hash}`.
+    4. Calculates a `threat_score` (0–100) and maps it to a `verdict`.
+
+    ### Verdict mapping
+    | threat_score | verdict     |
+    |--------------|-------------|
+    | 0 % — < 5 % | CLEAN       |
+    | 5 % — < 30 %| SUSPICIOUS  |
+    | ≥ 30 %      | MALICIOUS   |
+    | (not in VT) | UNKNOWN     |
+
+    ### Android Kotlin example
+    ```kotlin
+    val response = apiService.scanHash(HashScanRequest(sha256Hash = "abc123…"))
+    Log.d("CyberShield", "Score: ${response.threatScore}  Verdict: ${response.verdict}")
+    ```
     """
+    # ── Step 1: Local Cache Check ──���──────────────────────────────────────────
+    # "The server first queries the Local Database to see if this specific
+    #  hash has been analyzed previously. If found, a verdict is returned
+    #  immediately to reduce latency."
+    cached = _cache_get(body.sha256_hash)
+    if cached:
+        logger.info("Cache HIT for %s → %s", body.sha256_hash[:16], cached["verdict"])
+        # Only run permission heuristic on truly UNKNOWN apps — never downgrade a
+        # CLEAN verdict from VirusTotal (legitimate apps like Facebook/Spotify have
+        # many high-risk permissions by design).
+        cached_verdict = cached["verdict"]
+        if cached_verdict == "UNKNOWN" and body.permissions:
+            cached_verdict = _analyse_permissions(
+                body.permissions, body.package_name, cached_verdict
+            )
+        return HashScanResponse(
+            sha256_hash      = body.sha256_hash,
+            package_name     = body.package_name,
+            verdict          = Verdict(cached_verdict),
+            threat_score     = cached["threat_score"],
+            malicious_count  = cached["malicious_count"],
+            suspicious_count = cached["suspicious_count"],
+            harmless_count   = cached["harmless_count"],
+            undetected_count = cached["undetected_count"],
+            total_engines    = cached["total_engines"],
+            vt_permalink     = cached["vt_permalink"] or "",
+            scan_date        = cached["scan_date"],
+            queued_wait_secs = 0.0,
+        )
+
+    logger.info("Cache MISS for %s — querying VirusTotal …", body.sha256_hash[:16])
+
+    # ── Step 2: VirusTotal External Threat Intel ──────────────────────────────
     result = await scan_hash(
         sha256_hash  = body.sha256_hash,
         package_name = body.package_name,
     )
+
+    # ── Step 3: Heuristic Analysis (if VT verdict is UNKNOWN) ────────────────
+    # "If the file is unknown to VirusTotal, the system runs a heuristic
+    #  analysis on the permission set."
+    raw_verdict = result.verdict.value if hasattr(result.verdict, "value") else str(result.verdict)
+    if raw_verdict == "UNKNOWN" and body.permissions:
+        upgraded = _analyse_permissions(
+            body.permissions, body.package_name, raw_verdict
+        )
+        if upgraded != raw_verdict:
+            logger.info("Heuristic upgraded verdict: %s → %s  (%s)",
+                        raw_verdict, upgraded, body.package_name)
+            result = HashScanResponse(
+                sha256_hash      = result.sha256_hash,
+                package_name     = result.package_name,
+                verdict          = Verdict(upgraded),
+                threat_score     = 45.0 if upgraded == "SUSPICIOUS" else result.threat_score,
+                malicious_count  = result.malicious_count,
+                suspicious_count = result.suspicious_count,
+                harmless_count   = result.harmless_count,
+                undetected_count = result.undetected_count,
+                total_engines    = result.total_engines,
+                vt_permalink     = result.vt_permalink,
+                scan_date        = result.scan_date,
+                queued_wait_secs = result.queued_wait_secs,
+            )
+
+    # ── Step 4: Store result in local cache ───────────────────────────────────
+    _cache_put(result)
+
     return result
 
+
+# ── POST /analyse ─────────────────────────────────────────────────────────────
 
 @app.post(
     "/analyse",
@@ -264,15 +573,20 @@ async def scan_apk_hash(body: HashScanRequest) -> HashScanResponse:
 async def analyse_target(body: AnalyseRequest) -> ThreatDto:
     """
     Legacy endpoint compatible with the existing Android Retrofit interface.
-    SHA-256 hashes are forwarded to /scan/hash; all other targets return a
-    placeholder until full package / URL analysis is implemented.
+
+    If `target` looks like a SHA-256 hash (64 hex chars), it is forwarded to
+    `/scan/hash`.  Otherwise a UNKNOWN result is returned immediately so the
+    Android client does not break while the full URL/package-name analysis
+    feature is under development.
     """
     now_ms = int(time.time() * 1_000)
 
     if SHA256_RE.match(body.target):
+        # Delegate to the real scan logic
         scan_result = await scan_hash(sha256_hash=body.target.lower())
         return _hash_result_to_threat_dto(scan_result, now_ms)
 
+    # Non-hash target: return a placeholder until URL/package analysis is built
     logger.info("analyse_target: non-hash target '%s' — returning placeholder", body.target)
     return ThreatDto(
         id          = now_ms,
@@ -284,213 +598,169 @@ async def analyse_target(body: AnalyseRequest) -> ThreatDto:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# ML URL Phishing Classifier  (POST /api/v1/scan/url)
+# Internal helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _extract_url_features(url: str) -> dict:
-    """
-    Extract a feature vector from a URL.
-
-    Features are standard indicators used in phishing-detection datasets
-    (based on the UCI Phishing Websites dataset).  Each feature is an
-    integer flag (0 = absent / safe, 1 = present / risky) or a count value.
-
-    NOTE: When you train a real Random Forest or Gradient Boosting model,
-    pass list(features.values()) as the input vector.  The current scorer
-    below simulates an ML model using weighted thresholds derived from the
-    same feature set.
-    """
-    try:
-        parsed = urllib.parse.urlparse(url)
-        domain = parsed.netloc or parsed.path   # handle bare domains without scheme
-    except Exception:
-        domain = url
-
-    # Remove port from domain if present (e.g. "evil.com:8080" → "evil.com")
-    domain_clean = domain.split(":")[0]
-
-    return {
-        # Protocol safety
-        "is_https":              int(parsed.scheme == "https"),
-        # IP-based hostnames — strong phishing indicator
-        "has_ip_in_domain":      int(bool(re.search(r"\d+\.\d+\.\d+\.\d+", domain_clean))),
-        # Obfuscation tricks
-        "has_at_symbol":         int("@" in url),
-        "has_double_slash":      int(url.count("//") > 1),
-        # Subdomain abuse
-        "subdomain_count":       max(0, len(domain_clean.split(".")) - 2),
-        # Domain manipulation
-        "has_hyphen_in_domain":  int("-" in domain_clean),
-        "domain_length":         len(domain_clean),
-        # URL overall length
-        "url_length":            len(url),
-        # Suspicious path keywords
-        "has_suspicious_path":   int(bool(re.search(
-            r"(login|verify|secure|update|account|banking|password|wallet|confirm|auth|signin)",
-            url, re.IGNORECASE
-        ))),
-        # URL shorteners mask the real destination
-        "is_url_shortener":      int(bool(re.search(
-            r"bit\.ly|tinyurl|t\.co|goo\.gl|ow\.ly|is\.gd|buff\.ly|rb\.gy|cutt\.ly",
-            domain_clean, re.IGNORECASE
-        ))),
-    }
-
-
-def _score_url(features: dict) -> tuple[int, str, float]:
-    """
-    Weighted risk scorer that simulates an ML classifier.
-
-    Weights are calibrated against the UCI Phishing Websites dataset.
-    Returns (risk_score_0_to_100, prediction, confidence_0_to_1).
-    """
-    risk = 0
-
-    # High-weight features (strong phishing indicators)
-    if features["has_ip_in_domain"]:       risk += 40
-    if features["has_at_symbol"]:          risk += 30
-    if features["is_url_shortener"]:       risk += 30
-    if not features["is_https"]:           risk += 20
-    if features["has_double_slash"]:       risk += 15
-    if features["has_suspicious_path"]:    risk += 15
-
-    # Medium-weight features
-    subdomain_count = features.get("subdomain_count", 0)
-    if subdomain_count >= 3:               risk += 20
-    elif subdomain_count == 2:             risk += 10
-
-    if features["has_hyphen_in_domain"]:   risk += 10
-
-    # Low-weight features (length signals)
-    url_length = features.get("url_length", 0)
-    if url_length > 100:                   risk += 10
-    elif url_length > 75:                  risk += 5
-
-    domain_length = features.get("domain_length", 0)
-    if domain_length > 30:                 risk += 5
-
-    # Clamp to 0-100
-    risk = min(risk, 100)
-
-    if risk >= 50:
-        return risk, "PHISHING", round(min(risk / 100.0, 0.99), 2)
-    else:
-        return risk, "SAFE", round(min((100 - risk) / 100.0, 0.99), 2)
-
+# ── POST /api/v1/scan/url ─────────────────────────────────────────────────────
 
 @app.post(
     "/api/v1/scan/url",
     response_model = UrlScanResponse,
     status_code    = status.HTTP_200_OK,
-    summary        = "Analyse a URL for phishing using ML feature scoring",
-    tags           = ["URL Scanner"],
-    responses      = {
-        400: {"model": ErrorDetail, "description": "URL is too short or malformed"},
-    },
+    summary        = "Classify a URL as phishing or safe using the ML engine",
+    tags           = ["URL Scanning"],
 )
 async def scan_url(body: UrlScanRequest) -> UrlScanResponse:
     """
-    ML-powered URL phishing detector.
+    ML-based phishing URL classifier (Objective 2 — URL Analysis Loop).
 
-    ### How it works
-    1. **Feature extraction** — 10 standard phishing indicators are computed
-       from the URL (IP host, @ symbol, HTTPS, subdomain count, etc.).
-    2. **Weighted scoring** — each feature is multiplied by a calibrated
-       weight derived from the UCI Phishing Websites dataset.  The sum gives
-       a *risk score* in the range 0–100.
-    3. **Verdict** — score ≥ 50 → **PHISHING**; score < 50 → **SAFE**.
-       Confidence is normalised from the same score.
-
-    ### Upgrading to a real ML model
-    Replace `_score_url()` with:
-    ```python
-    import joblib
-    model = joblib.load("phishing_model.pkl")
-    prediction = model.predict([list(features.values())])[0]
-    confidence = model.predict_proba([list(features.values())])[0].max()
-    ```
-
-    ### Android Kotlin example
-    ```kotlin
-    val response = apiService.scanUrl(UrlScanRequest(url = "http://paypa1-login.com"))
-    Log.d("CyberShield", "Verdict: \${response.mlPrediction}  Confidence: \${response.confidenceScore}")
-    ```
+    ### Flow
+    1. Extract 10 lexical features from the URL string.
+    2. Pass features to the trained best model (RF / LR / SVM).
+    3. Return prediction ("PHISHING" / "SAFE"), confidence, features used,
+       and the local heuristic risk score for comparison.
     """
-    logger.info("URL scan request: %s", body.url)
+    import urllib.parse
 
-    features   = _extract_url_features(body.url)
+    url = body.url.strip()
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
 
-    # Use the trained ML model (falls back to heuristic while training is in progress)
-    prediction, confidence = ml_engine.predict(features)
+    features_dict = _extract_url_features(url)
+    feature_vector = list(features_dict.values())
 
-    logger.info(
-        "URL scan result: url=%s  verdict=%s  confidence=%.2f  model=%s",
-        body.url, prediction, confidence,
-        ml_engine.get_status().best_model
-    )
+    prediction, confidence = ml_engine.predict(feature_vector)
+
+    # Local heuristic (offline check — independent of ML model)
+    heuristic_score = 0
+    red_flags: List[str] = []
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        host   = (parsed.hostname or "").lower()
+
+        if not url.lower().startswith("https://"):
+            heuristic_score += 10
+        if features_dict.get("has_ip_in_domain"):
+            heuristic_score += 35; red_flags.append("IP-based hostname")
+        if features_dict.get("has_at_symbol"):
+            heuristic_score += 20; red_flags.append("@ obfuscation in URL")
+        if features_dict.get("has_double_slash"):
+            heuristic_score += 15; red_flags.append("Double-slash redirect trick")
+        if features_dict.get("subdomain_count", 0) >= 4:
+            heuristic_score += 20; red_flags.append(f"Excessive subdomains ({features_dict['subdomain_count']})")
+        if features_dict.get("is_url_shortener"):
+            heuristic_score += 30; red_flags.append("URL shortener domain")
+        if features_dict.get("has_suspicious_path"):
+            heuristic_score += 12; red_flags.append("Suspicious path keywords")
+        if features_dict.get("url_length", 0) >= 100:
+            heuristic_score += 10; red_flags.append("Unusually long URL")
+
+        heuristic_score = min(100, heuristic_score)
+    except Exception:
+        pass
 
     return UrlScanResponse(
-        url                = body.url,
-        features_extracted = features,
-        ml_prediction      = prediction,
-        confidence_score   = round(confidence, 2),
+        url             = body.url,
+        prediction      = prediction,
+        confidence      = confidence,
+        model_used      = ml_engine.best_model_name or "heuristic",
+        features        = features_dict,
+        heuristic_score = heuristic_score,
+        red_flags       = red_flags,
     )
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# ML Model Comparison Status  (GET /api/v1/ml/status)  — Objective 2
-# ─────────────────────────────────────────────────────────────────────────────
+# ── GET /api/v1/ml/status ─────────────────────────────────────────────────────
 
 @app.get(
     "/api/v1/ml/status",
     response_model = MlStatusResponse,
-    status_code    = status.HTTP_200_OK,
-    summary        = "ML model comparison metrics (RF vs LR vs SVM)",
-    tags           = ["URL Scanner"],
+    summary        = "ML model comparison metrics (Objective 2)",
+    tags           = ["URL Scanning"],
 )
-async def get_ml_status() -> MlStatusResponse:
+async def ml_status() -> MlStatusResponse:
     """
-    Returns the training metrics for all three candidate models, the name of
-    the model currently selected as the active classifier, and dataset metadata.
-
-    Useful for:
-      • The Android settings screen — renders an in-app model comparison table.
-      • Academic evaluation — demonstrates Objective 2 of the FYP.
-      • Debugging — confirms the engine is trained and ready.
-
-    If called before training completes, `is_trained` will be False and
-    `models` will be an empty list.  Retry after a few seconds.
-
-    ### Model selection criterion
-    The model with the **highest F1 score** on the held-out 20 % test set is
-    selected.  F1 is preferred over raw accuracy because it balances precision
-    and recall — both matter in security-critical phishing detection where a
-    false negative (missed phishing link) is as costly as a false positive.
+    Returns accuracy, precision, recall, F1, training time, and inference
+    time for all three models (RF, LR, SVM) and identifies the best model.
     """
-    s = ml_engine.get_status()
     return MlStatusResponse(
-        is_trained    = s.is_trained,
-        best_model    = s.best_model,
-        dataset_size  = s.dataset_size,
-        feature_count = s.feature_count,
-        models        = [
-            ModelMetrics(
-                model_name        = r.model_name,
-                accuracy          = r.accuracy,
-                precision         = r.precision,
-                recall            = r.recall,
-                f1_score          = r.f1_score,
-                train_time_ms     = r.train_time_ms,
-                inference_time_us = r.inference_time_us,
+        trained    = ml_engine.trained,
+        best_model = ml_engine.best_model_name,
+        models     = [
+            ModelMetricsResponse(
+                name          = m.name,
+                accuracy      = m.accuracy,
+                precision     = m.precision,
+                recall        = m.recall,
+                f1_score      = m.f1_score,
+                train_time_ms = m.train_time_ms,
+                infer_us      = m.infer_us,
             )
-            for r in s.models
+            for m in ml_engine.model_metrics
         ],
     )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Internal helpers
+# URL feature extraction helper
 # ─────────────────────────────────────────────────────────────────────────────
+
+_IP_RE        = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
+_SHORTENERS   = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "is.gd", "ow.ly",
+                  "buff.ly", "rb.gy", "cutt.ly", "rebrand.ly", "shorturl.at"}
+_PHISH_TERMS  = {"login", "verify", "secure", "account", "update", "billing",
+                  "password", "wallet", "unlock", "confirm", "auth", "signin"}
+
+
+def _extract_url_features(url: str) -> dict:
+    """
+    Extract the 10 lexical features used by the ML models.
+    Returns an ordered dict matching dataset.feature_names().
+    """
+    import urllib.parse
+    try:
+        parsed   = urllib.parse.urlparse(url)
+        host     = (parsed.hostname or "").lower().lstrip("www.")
+        path     = (parsed.path or "").lower()
+        labels   = host.split(".")
+        reg_dom  = ".".join(labels[-2:]) if len(labels) >= 2 else host
+        url_low  = url.lower()
+
+        is_https           = int(url.lower().startswith("https://"))
+        has_ip_in_domain   = int(bool(_IP_RE.match(host)))
+        has_at_symbol      = int("@" in url)
+        has_double_slash   = int("//" in (parsed.path or ""))
+        subdomain_count    = max(0, len(labels) - 2)
+        has_hyphen         = int("-" in host)
+        domain_length      = len(host)
+        url_length         = len(url)
+        has_suspicious_path = int(any(t in url_low for t in _PHISH_TERMS))
+        is_url_shortener   = int(reg_dom in _SHORTENERS)
+
+        return {
+            "is_https":             is_https,
+            "has_ip_in_domain":     has_ip_in_domain,
+            "has_at_symbol":        has_at_symbol,
+            "has_double_slash":     has_double_slash,
+            "subdomain_count":      subdomain_count,
+            "has_hyphen_in_domain": has_hyphen,
+            "domain_length":        domain_length,
+            "url_length":           url_length,
+            "has_suspicious_path":  has_suspicious_path,
+            "is_url_shortener":     is_url_shortener,
+        }
+    except Exception:
+        return {k: 0 for k in [
+            "is_https", "has_ip_in_domain", "has_at_symbol", "has_double_slash",
+            "subdomain_count", "has_hyphen_in_domain", "domain_length", "url_length",
+            "has_suspicious_path", "is_url_shortener",
+        ]}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Internal helpers
+# ────────────────────────────────────────────────────────��────────────────────
 
 def _hash_result_to_threat_dto(result: HashScanResponse, now_ms: int) -> ThreatDto:
     """Convert a HashScanResponse → the legacy ThreatDto shape."""
@@ -525,8 +795,8 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "main:app",
-        host      = settings.host,
-        port      = settings.port,
-        reload    = settings.debug,
+        host    = settings.host,
+        port    = settings.port,
+        reload  = settings.debug,
         log_level = "debug" if settings.debug else "info",
     )

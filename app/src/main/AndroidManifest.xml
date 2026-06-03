@@ -2,17 +2,54 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!--
-        INTERNET: required for all Retrofit / OkHttp network calls.
-        Without this, any HTTP request will throw a SecurityException.
-    -->
+    <!-- ── Network ──────────────────────────────────────────────────────────── -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- ── APK / Package Scanning ──────────────────────────────────────────── -->
     <!--
-        QUERY_ALL_PACKAGES: required to scan all installed apps on the device (Android 11+).
-        Play Store policy requires justification for this permission, but for an antivirus/security app, it is permitted.
+        QUERY_ALL_PACKAGES: required to enumerate all installed apps on
+        Android 11+ (API 30+). Permitted for security/antivirus category apps.
     -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackages,QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackages,QueryAllPackagesPermission" />
+
+    <!-- ── FileObserver / Downloads Monitoring ─────────────────────────────── -->
+    <!--
+        READ_EXTERNAL_STORAGE: required to read APK files from /Downloads on
+        Android 9–12. On Android 13+ use READ_MEDIA_* granular permissions.
+    -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32"
+        tools:ignore="ScopedStorage" />
+    <!--
+        MANAGE_EXTERNAL_STORAGE: required to read files in /Downloads on
+        Android 11+ with scoped storage. The app must be granted this
+        at runtime via Settings → Special app access → All files access.
+    -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <!-- Android 13+ granular media permissions (needed alongside MANAGE_EXTERNAL_STORAGE) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"
+        android:minSdkVersion="33" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"
+        android:minSdkVersion="33" />
+
+    <!-- ── Foreground Service ───────────────────────────────────────────────── -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- ── Notifications ────────────────────────────────────────────────────── -->
+    <!--
+        POST_NOTIFICATIONS: required to show runtime notifications on Android 13+
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- ── Receive BOOT_COMPLETED to auto-start the observer service ────────── -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- ── Uninstall prompt: required on API 28+ to show the system uninstall
+         dialog via ACTION_UNINSTALL_PACKAGE intent ──────────────────────────── -->
+    <uses-permission android:name="android.permission.REQUEST_UNINSTALL_PACKAGES" />
 
     <application
         android:name=".CyberShieldApp"
@@ -27,6 +64,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         tools:targetApi="28">
 
+        <!-- ── Main Activity ─────────────────────────────���───────────────────── -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -37,6 +75,66 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- ── Alerting Module: Full-Screen Threat Block Activity ────────────── -->
+        <!--
+            Launched by ApkDownloadObserverService when a MALICIOUS verdict is
+            returned. FLAG_ACTIVITY_NEW_TASK required since it is started from
+            a Service context.
+        -->
+        <activity
+            android:name=".ui.screen.alert.ThreatBlockActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showOnLockScreen="true"
+            android:theme="@style/Theme.FYPCyberShield"
+            android:excludeFromRecents="true" />
+
+        <!-- ── Interception Module: APK Download Observer (FileObserver) ─────── -->
+        <!--
+            Foreground Service watching /Downloads for *.apk CLOSE_WRITE events.
+            Runs persistently in the background with a low-priority notification.
+        -->
+        <service
+            android:name=".service.ApkDownloadObserverService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="apk_security_monitoring" />
+        </service>
+
+        <!-- ── Interception Module: URL Accessibility Service ────────────────── -->
+        <!--
+            Reads screen content from supported messaging and browser apps to
+            detect phishing URLs in real time.
+
+            User must enable this in:
+              Settings → Accessibility → Installed services → CyberShield
+        -->
+        <service
+            android:name=".service.CyberShieldAccessibilityService"
+            android:exported="true"
+            android:label="CyberShield — Phishing URL Protection"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- ── Boot Receiver: auto-restart the observer on device boot ─────── -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

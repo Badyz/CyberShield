@@ -1,13 +1,10 @@
 package com.badruddin.fypcybershield.ui.screen.urlscanner
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,30 +23,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GppBad
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.ReportProblem
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,11 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,12 +70,11 @@ import com.badruddin.fypcybershield.ui.theme.CyberSurface2
 import com.badruddin.fypcybershield.ui.theme.CyberTextMuted
 import com.badruddin.fypcybershield.ui.theme.CyberTextPrimary
 import com.badruddin.fypcybershield.ui.theme.CyberTextSecondary
-import com.badruddin.fypcybershield.ui.viewmodel.UrlScanResult
-import com.badruddin.fypcybershield.ui.viewmodel.UrlScanState
+import com.badruddin.fypcybershield.ui.viewmodel.UrlScanUiState
 import com.badruddin.fypcybershield.ui.viewmodel.UrlScannerViewModel
 
-// ──────────────────────────────────────────────────────────────────────────���──
-// Root screen
+// ─────────────────────────────────────────────────────────────────────────────
+// URL Scanner Screen
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
@@ -95,210 +83,173 @@ fun UrlScannerScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var urlInput by remember { mutableStateOf("") }
-    val keyboard = LocalSoftwareKeyboardController.current
-
-    fun triggerScan() {
-        keyboard?.hide()
-        viewModel.scanUrl(urlInput)
-    }
 
     LazyColumn(
-        modifier = Modifier
+        modifier            = Modifier
             .fillMaxSize()
             .background(CyberBackground),
-        contentPadding    = PaddingValues(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+        contentPadding      = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // ── Top bar ─────────────────────────────────────────────────────────
+        // Header
         item {
-            UrlScannerTopBar()
-        }
-
-        // ── Input card ───────────────────────────────────────────────────────
-        item {
-            InputCard(
-                value        = urlInput,
-                onValueChange = { urlInput = it },
-                onScan       = { triggerScan() },
-                isScanning   = uiState is UrlScanState.Scanning,
-                modifier     = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-        }
-
-        // ── Scanning state ───────────────────────────────────────────────────
-        item {
-            AnimatedVisibility(
-                visible = uiState is UrlScanState.Scanning,
-                enter = fadeIn() + slideInVertically(),
-                exit  = fadeOut()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier          = Modifier.padding(vertical = 4.dp)
             ) {
-                ScanningCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            }
-        }
-
-        // ── Error state ──────────────────────────────────────────────────────
-        if (uiState is UrlScanState.Error) {
-            item {
-                ErrorCard(
-                    message  = (uiState as UrlScanState.Error).message,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-        }
-
-        // ── Success state ────────────────────────────────────────────────────
-        if (uiState is UrlScanState.Success) {
-            val result = (uiState as UrlScanState.Success).result
-
-            item {
-                AnimatedVisibility(
-                    visible = true,
-                    enter = fadeIn(tween(400)) + slideInVertically(tween(400))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier         = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(CyberCyan.copy(alpha = 0.15f))
                 ) {
-                    VerdictCard(
-                        result   = result,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            // ML features (only when backend responded)
-            if (result.mlFeatures != null) {
-                item {
-                    AnimatedVisibility(visible = true, enter = fadeIn(tween(600))) {
-                        MlFeaturesCard(
-                            features = result.mlFeatures,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            // Heuristic flags
-            item {
-                AnimatedVisibility(visible = true, enter = fadeIn(tween(700))) {
-                    HeuristicCard(
-                        score    = result.heuristicScore,
-                        flags    = result.heuristicFlags,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            // Action buttons
-            item {
-                AnimatedVisibility(visible = true, enter = fadeIn(tween(800))) {
-                    ActionRow(
-                        result    = result,
-                        onWhitelist = { viewModel.whitelistCurrentUrl() },
-                        onReset   = {
-                            urlInput = ""
-                            viewModel.reset()
-                        },
-                        modifier  = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
-
-        // ── Idle placeholder ─────────────────────────────────────────────────
-        if (uiState is UrlScanState.Idle) {
-            item {
-                IdlePlaceholder(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
-                )
-            }
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Top bar
-// ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun UrlScannerTopBar() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(CyberCyan.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector        = Icons.Rounded.Language,
-                contentDescription = null,
-                tint               = CyberCyan,
-                modifier           = Modifier.size(22.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column {
-            Text(
-                text       = "URL Scanner",
-                fontSize   = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color      = CyberTextPrimary
-            )
-            Text(
-                text     = "ML phishing detection + heuristic analysis",
-                fontSize = 12.sp,
-                color    = CyberTextMuted
-            )
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Input card
-// ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun InputCard(
-    value: String,
-    onValueChange: (String) -> Unit,
-    onScan: () -> Unit,
-    isScanning: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors   = CardDefaults.cardColors(containerColor = CyberSurface),
-        shape    = RoundedCornerShape(16.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            OutlinedTextField(
-                value         = value,
-                onValueChange = onValueChange,
-                label         = { Text("Paste a URL here", color = CyberTextMuted) },
-                placeholder   = { Text("e.g. https://suspicious-login.com", color = CyberTextMuted) },
-                modifier      = Modifier.fillMaxWidth(),
-                singleLine    = true,
-                leadingIcon   = {
                     Icon(
                         imageVector        = Icons.Rounded.Language,
                         contentDescription = null,
                         tint               = CyberCyan,
                         modifier           = Modifier.size(20.dp)
                     )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text       = "URL Scanner",
+                        color      = CyberTextPrimary,
+                        fontSize   = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text     = "ML-powered phishing detection",
+                        color    = CyberTextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // URL input card
+        item {
+            UrlInputCard(
+                urlInput  = urlInput,
+                onUrlChange = { urlInput = it },
+                onScan    = { viewModel.scanUrl(urlInput) },
+                scanning  = uiState is UrlScanUiState.Scanning
+            )
+        }
+
+        // Scanning indicator
+        item {
+            AnimatedVisibility(
+                visible = uiState is UrlScanUiState.Scanning,
+                enter   = fadeIn() + slideInVertically(),
+                exit    = fadeOut()
+            ) {
+                ScanningCard()
+            }
+        }
+
+        // Error state
+        item {
+            if (uiState is UrlScanUiState.Error) {
+                val err = uiState as UrlScanUiState.Error
+                ErrorCard(message = err.message, onDismiss = { viewModel.reset() })
+            }
+        }
+
+        // Result state
+        if (uiState is UrlScanUiState.Result) {
+            val result = uiState as UrlScanUiState.Result
+
+            item {
+                AnimatedVisibility(
+                    visible = true,
+                    enter   = fadeIn() + slideInVertically()
+                ) {
+                    VerdictCard(result = result)
+                }
+            }
+
+            // ML features
+            if (result.features.isNotEmpty()) {
+                item {
+                    FeaturesCard(features = result.features)
+                }
+            }
+
+            // Heuristic flags
+            if (result.redFlags.isNotEmpty()) {
+                item {
+                    HeuristicCard(
+                        riskScore = result.heuristicScore,
+                        redFlags  = result.redFlags
+                    )
+                }
+            }
+
+            // Action buttons
+            item {
+                ActionRow(
+                    result      = result,
+                    onWhitelist = { viewModel.whitelistCurrentUrl() },
+                    onScanAgain = {
+                        urlInput = ""
+                        viewModel.reset()
+                    }
+                )
+            }
+        }
+
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// URL Input Card
+// ─────────────────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UrlInputCard(
+    urlInput  : String,
+    onUrlChange: (String) -> Unit,
+    onScan    : () -> Unit,
+    scanning  : Boolean
+) {
+    Card(
+        colors   = CardDefaults.cardColors(containerColor = CyberSurface),
+        shape    = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text       = "Enter URL to scan",
+                color      = CyberTextSecondary,
+                fontSize   = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value         = urlInput,
+                onValueChange = onUrlChange,
+                placeholder   = { Text("https://example.com", color = CyberTextMuted, fontSize = 13.sp) },
+                singleLine    = true,
+                modifier      = Modifier.fillMaxWidth(),
+                shape         = RoundedCornerShape(12.dp),
+                colors        = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor   = CyberCyan,
+                    unfocusedBorderColor = CyberSurface2,
+                    focusedTextColor     = CyberTextPrimary,
+                    unfocusedTextColor   = CyberTextPrimary,
+                    cursorColor          = CyberCyan
+                ),
+                leadingIcon  = {
+                    Icon(Icons.Rounded.Link, contentDescription = null, tint = CyberTextMuted, modifier = Modifier.size(18.dp))
                 },
-                trailingIcon  = {
-                    if (value.isNotEmpty()) {
-                        IconButton(onClick = { onValueChange("") }) {
-                            Icon(
-                                imageVector        = Icons.Rounded.Close,
-                                contentDescription = "Clear",
-                                tint               = CyberTextMuted,
-                                modifier           = Modifier.size(18.dp)
-                            )
+                trailingIcon = {
+                    if (urlInput.isNotBlank()) {
+                        IconButton(onClick = { onUrlChange("") }) {
+                            Icon(Icons.Rounded.Clear, contentDescription = "Clear", tint = CyberTextMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                 },
@@ -306,49 +257,31 @@ private fun InputCard(
                     keyboardType = KeyboardType.Uri,
                     imeAction    = ImeAction.Search
                 ),
-                keyboardActions = KeyboardActions(onSearch = { onScan() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor   = CyberCyan,
-                    unfocusedBorderColor = CyberSurface2,
-                    focusedLabelColor    = CyberCyan,
-                    cursorColor          = CyberCyan,
-                    focusedTextColor     = CyberTextPrimary,
-                    unfocusedTextColor   = CyberTextPrimary
-                )
+                keyboardActions = KeyboardActions(onSearch = { if (urlInput.isNotBlank()) onScan() })
             )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick  = onScan,
-                enabled  = !isScanning && value.isNotBlank(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape  = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
+                enabled  = urlInput.isNotBlank() && !scanning,
+                modifier = Modifier.fillMaxWidth(),
+                shape    = RoundedCornerShape(12.dp),
+                colors   = ButtonDefaults.buttonColors(
                     containerColor         = CyberCyan,
-                    contentColor           = CyberBackground,
-                    disabledContainerColor = CyberSurface2,
-                    disabledContentColor   = CyberTextMuted
+                    disabledContainerColor = CyberSurface2
                 )
             ) {
-                if (isScanning) {
+                if (scanning) {
                     CircularProgressIndicator(
-                        modifier  = Modifier.size(20.dp),
+                        modifier  = Modifier.size(16.dp),
                         color     = CyberBackground,
-                        strokeCap = StrokeCap.Round
+                        strokeWidth = 2.dp
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Analysing…", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scanning…", color = CyberBackground, fontWeight = FontWeight.SemiBold)
                 } else {
-                    Icon(
-                        imageVector        = Icons.Rounded.Search,
-                        contentDescription = null,
-                        modifier           = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Analyse Link", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Scan URL", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -356,74 +289,29 @@ private fun InputCard(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Scanning card (animated loading)
+// Scanning progress card
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun ScanningCard(modifier: Modifier = Modifier) {
+private fun ScanningCard() {
     Card(
-        modifier = modifier.fillMaxWidth(),
         colors   = CardDefaults.cardColors(containerColor = CyberSurface),
-        shape    = RoundedCornerShape(16.dp)
+        shape    = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier            = Modifier
-                .padding(20.dp)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier            = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             CircularProgressIndicator(
-                color     = CyberCyan,
-                strokeCap = StrokeCap.Round,
-                modifier  = Modifier.size(40.dp)
-            )
-            Text(
-                text       = "Running analysis…",
-                fontSize   = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color      = CyberTextPrimary
-            )
-            Text(
-                text     = "Querying ML backend + local heuristic engine",
-                fontSize = 12.sp,
-                color    = CyberTextMuted
-            )
-            LinearProgressIndicator(
-                modifier     = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp)),
                 color        = CyberCyan,
-                trackColor   = CyberSurface2,
-                strokeCap    = StrokeCap.Round
+                strokeWidth  = 3.dp,
+                strokeCap    = StrokeCap.Round,
+                modifier     = Modifier.size(40.dp)
             )
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Error card
-// ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun ErrorCard(message: String, modifier: Modifier = Modifier) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors   = CardDefaults.cardColors(containerColor = CyberRed.copy(alpha = 0.12f)),
-        shape    = RoundedCornerShape(16.dp)
-    ) {
-        Row(
-            modifier          = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector        = Icons.Rounded.ReportProblem,
-                contentDescription = null,
-                tint               = CyberRed,
-                modifier           = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(text = message, color = CyberRed, fontSize = 14.sp)
+            Spacer(Modifier.height(10.dp))
+            Text("Analysing URL…", color = CyberTextPrimary, fontWeight = FontWeight.SemiBold)
+            Text("Running ML model + heuristics", color = CyberTextMuted, fontSize = 12.sp)
         }
     }
 }
@@ -433,165 +321,93 @@ private fun ErrorCard(message: String, modifier: Modifier = Modifier) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun VerdictCard(result: UrlScanResult, modifier: Modifier = Modifier) {
-    val verdictColor = when (result.finalVerdict) {
-        "PHISHING"   -> CyberRed
-        "SUSPICIOUS" -> CyberAmber
-        else         -> CyberGreen
+private fun VerdictCard(result: UrlScanUiState.Result) {
+    val (accentColor, bgColor, icon, label) = when (result.verdict) {
+        "PHISHING"   -> Quad(CyberRed,   CyberRed.copy(alpha = 0.1f),   Icons.Rounded.Warning, "PHISHING")
+        "SUSPICIOUS" -> Quad(CyberAmber, CyberAmber.copy(alpha = 0.1f), Icons.Rounded.Warning, "SUSPICIOUS")
+        else         -> Quad(CyberGreen, CyberGreen.copy(alpha = 0.1f), Icons.Rounded.Shield,  "SAFE")
     }
-    val verdictIcon: ImageVector = when (result.finalVerdict) {
-        "PHISHING"   -> Icons.Rounded.GppBad
-        "SUSPICIOUS" -> Icons.Rounded.Warning
-        else         -> Icons.Rounded.CheckCircle
-    }
-    val verdictLabel = when (result.finalVerdict) {
-        "PHISHING"   -> "PHISHING DETECTED"
-        "SUSPICIOUS" -> "SUSPICIOUS URL"
-        else         -> "URL APPEARS SAFE"
-    }
-    val verdictSubtitle = when (result.finalVerdict) {
-        "PHISHING"   -> "This URL shows strong phishing indicators"
-        "SUSPICIOUS" -> "This URL has some risk factors — proceed with caution"
-        else         -> "No significant phishing indicators found"
-    }
-
-    val confidenceAnim by animateFloatAsState(
-        targetValue  = result.finalConfidence.toFloat(),
-        animationSpec = tween(800),
-        label        = "confidence"
-    )
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        colors   = CardDefaults.cardColors(
-            containerColor = verdictColor.copy(alpha = 0.10f)
-        ),
-        shape  = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = verdictColor.copy(alpha = 0.35f)
-        )
+        colors   = CardDefaults.cardColors(containerColor = CyberSurface),
+        shape    = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
 
-            // Icon + verdict label row
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(verdictColor.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector        = verdictIcon,
-                        contentDescription = null,
-                        tint               = verdictColor,
-                        modifier           = Modifier.size(30.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column {
-                    Text(
-                        text       = verdictLabel,
-                        fontSize   = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color      = verdictColor
-                    )
-                    Text(
-                        text     = verdictSubtitle,
-                        fontSize = 12.sp,
-                        color    = CyberTextSecondary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = verdictColor.copy(alpha = 0.2f))
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Confidence bar
+            // Verdict header
             Row(
-                modifier          = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment    = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier             = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text       = "Confidence",
-                    fontSize   = 12.sp,
-                    color      = CyberTextMuted,
-                    modifier   = Modifier.width(80.dp)
-                )
-                LinearProgressIndicator(
-                    progress     = { confidenceAnim },
-                    modifier     = Modifier
-                        .weight(1f)
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                    color        = verdictColor,
-                    trackColor   = CyberSurface2,
-                    strokeCap    = StrokeCap.Round
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text       = "${(result.finalConfidence * 100).toInt()}%",
-                    fontSize   = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color      = verdictColor,
-                    modifier   = Modifier.width(40.dp)
-                )
-            }
-
-            // Host + backend badge row
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier          = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (result.host != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(CyberSurface2)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                        contentAlignment = Alignment.Center,
+                        modifier         = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(bgColor)
                     ) {
+                        Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(label, color = accentColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            text     = result.host,
-                            fontSize = 11.sp,
-                            color    = CyberCyan,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text     = if (result.mlAvailable) "ML + Heuristic" else "Heuristic Only",
+                            color    = CyberTextMuted,
+                            fontSize = 11.sp
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
                 }
 
-                // Backend availability badge
-                val badgeColor = if (result.isBackendAvailable) CyberGreen else CyberAmber
-                val badgeText  = if (result.isBackendAvailable) "ML + Heuristic" else "Heuristic Only"
+                // Confidence badge
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(badgeColor.copy(alpha = 0.15f))
-                        .border(0.5.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accentColor.copy(alpha = 0.15f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text(text = badgeText, fontSize = 10.sp, color = badgeColor)
+                    Text(
+                        text       = "${(result.confidence * 100).toInt()}%",
+                        color      = accentColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize   = 13.sp
+                    )
                 }
+            }
 
-                if (result.isWhitelisted) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(CyberCyan.copy(alpha = 0.12f))
-                            .border(0.5.dp, CyberCyan.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(text = "Whitelisted", fontSize = 10.sp, color = CyberCyan)
-                    }
+            Spacer(Modifier.height(12.dp))
+
+            // URL display
+            Text(
+                text     = result.url,
+                color    = CyberTextSecondary,
+                fontSize = 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // Confidence progress bar
+            Text("Confidence", color = CyberTextMuted, fontSize = 11.sp)
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress       = { result.confidence },
+                modifier       = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                color          = accentColor,
+                trackColor     = CyberSurface2,
+                strokeCap      = StrokeCap.Round
+            )
+
+            if (result.savedToHistory) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, tint = CyberGreen, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Saved to scan history", color = CyberGreen, fontSize = 11.sp)
                 }
             }
         }
@@ -599,214 +415,99 @@ private fun VerdictCard(result: UrlScanResult, modifier: Modifier = Modifier) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ML features card
+// ML Features card
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun MlFeaturesCard(
-    features: Map<String, Int>,
-    modifier: Modifier = Modifier
-) {
+private fun FeaturesCard(features: Map<String, Int>) {
     Card(
-        modifier = modifier.fillMaxWidth(),
         colors   = CardDefaults.cardColors(containerColor = CyberSurface),
-        shape    = RoundedCornerShape(16.dp)
+        shape    = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            SectionHeader(
-                title    = "ML Feature Analysis",
-                subtitle = "Feature vector extracted from URL"
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Render each feature as a row
-            val featureLabels = mapOf(
-                "is_https"             to Triple("HTTPS Protocol",           Icons.Rounded.Lock,    true),
-                "has_ip_in_domain"     to Triple("IP in Hostname",           Icons.Rounded.Language, false),
-                "has_at_symbol"        to Triple("@ Symbol Present",         Icons.Rounded.Language, false),
-                "has_double_slash"     to Triple("Double Slash (//) Trick",  Icons.Rounded.Language, false),
-                "subdomain_count"      to Triple("Subdomain Count",          Icons.Rounded.Language, false),
-                "has_hyphen_in_domain" to Triple("Hyphen in Domain",         Icons.Rounded.Language, false),
-                "has_suspicious_path"  to Triple("Suspicious Keywords",      Icons.Rounded.Language, false),
-                "is_url_shortener"     to Triple("URL Shortener",            Icons.Rounded.Language, false),
-                "url_length"           to Triple("URL Length",               Icons.Rounded.Language, false),
-                "domain_length"        to Triple("Domain Length",            Icons.Rounded.Language, false)
-            )
-
-            features.entries.forEachIndexed { index, (key, value) ->
-                val (label, _, safeWhenZero) = featureLabels[key] ?: Triple(
-                    key.replace("_", " ").replaceFirstChar { it.uppercase() },
-                    Icons.Rounded.Language,
-                    false
-                )
-
-                val isSafe = if (key in listOf("url_length", "domain_length", "subdomain_count")) {
-                    value <= when (key) {
-                        "url_length"     -> 75
-                        "domain_length"  -> 20
-                        "subdomain_count"-> 1
-                        else             -> 0
-                    }
-                } else {
-                    if (safeWhenZero) value == 1 else value == 0
-                }
-
-                val rowColor    = if (isSafe) CyberGreen else CyberRed
-                val rowIcon     = if (isSafe) Icons.Rounded.CheckCircle else Icons.Rounded.GppBad
-                val displayVal  = when (key) {
-                    "is_https"             -> if (value == 1) "Yes" else "No"
-                    "has_ip_in_domain"     -> if (value == 1) "Yes" else "No"
-                    "has_at_symbol"        -> if (value == 1) "Yes" else "No"
-                    "has_double_slash"     -> if (value == 1) "Yes" else "No"
-                    "has_hyphen_in_domain" -> if (value == 1) "Yes" else "No"
-                    "has_suspicious_path"  -> if (value == 1) "Found" else "None"
-                    "is_url_shortener"     -> if (value == 1) "Yes" else "No"
-                    else                   -> value.toString()
-                }
-
-                if (index > 0) {
-                    HorizontalDivider(
-                        color    = CyberSurface2,
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                }
-
-                Row(
-                    modifier          = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector        = rowIcon,
-                        contentDescription = null,
-                        tint               = rowColor,
-                        modifier           = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text     = label,
-                        fontSize = 13.sp,
-                        color    = CyberTextSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text       = displayVal,
-                        fontSize   = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color      = rowColor
-                    )
+            SectionLabel(text = "ML Feature Analysis")
+            Spacer(Modifier.height(8.dp))
+            features.entries.forEachIndexed { idx, (key, value) ->
+                FeatureRow(name = key.replace("_", " ").replaceFirstChar { it.uppercase() }, value = value)
+                if (idx < features.size - 1) {
+                    Spacer(Modifier.height(4.dp))
                 }
             }
         }
     }
 }
 
+@Composable
+private fun FeatureRow(name: String, value: Int) {
+    val active = value == 1
+    Row(
+        verticalAlignment    = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier             = Modifier.fillMaxWidth()
+    ) {
+        Text(name, color = CyberTextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier         = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(if (active) CyberRed.copy(alpha = 0.15f) else CyberGreen.copy(alpha = 0.15f))
+        ) {
+            Text(
+                text     = if (active) "✓" else "✗",
+                color    = if (active) CyberRed else CyberGreen,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// Heuristic flags card
+// Heuristic card
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun HeuristicCard(
-    score: Int,
-    flags: List<String>,
-    modifier: Modifier = Modifier
-) {
+private fun HeuristicCard(riskScore: Int, redFlags: List<String>) {
     val scoreColor = when {
-        score >= 60 -> CyberRed
-        score >= 30 -> CyberAmber
-        else        -> CyberGreen
+        riskScore >= 60 -> CyberRed
+        riskScore >= 25 -> CyberAmber
+        else            -> CyberGreen
     }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
         colors   = CardDefaults.cardColors(containerColor = CyberSurface),
-        shape    = RoundedCornerShape(16.dp)
+        shape    = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
-                modifier          = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier              = Modifier.fillMaxWidth(),
+                verticalAlignment     = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text       = "Heuristic Engine",
-                        fontSize   = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color      = CyberTextPrimary
-                    )
-                    Text(
-                        text     = "Local analysis — no network required",
-                        fontSize = 11.sp,
-                        color    = CyberTextMuted
-                    )
-                }
-
-                // Score badge
-                Box(
-                    modifier         = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(scoreColor.copy(alpha = 0.15f))
-                        .border(1.dp, scoreColor.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text       = "Risk $score/100",
-                        fontSize   = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color      = scoreColor
-                    )
-                }
+                SectionLabel(text = "Heuristic Analysis")
+                Text(
+                    text       = "Score: $riskScore/100",
+                    color      = scoreColor,
+                    fontSize   = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
+            Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
-                progress   = { score / 100f },
-                modifier   = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(8.dp)),
+                progress   = { riskScore / 100f },
+                modifier   = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
                 color      = scoreColor,
                 trackColor = CyberSurface2,
                 strokeCap  = StrokeCap.Round
             )
-
-            if (flags.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(14.dp))
-                HorizontalDivider(color = CyberSurface2)
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text     = "Detected Signals",
-                    fontSize = 12.sp,
-                    color    = CyberTextMuted
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                flags.forEach { flag ->
-                    val isPositive = flag.contains("No major")
-                    Row(
-                        modifier          = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector        = if (isPositive) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                            contentDescription = null,
-                            tint               = if (isPositive) CyberGreen else CyberAmber,
-                            modifier           = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text     = flag,
-                            fontSize = 12.sp,
-                            color    = if (isPositive) CyberTextMuted else CyberTextSecondary
-                        )
-                    }
+            Spacer(Modifier.height(10.dp))
+            redFlags.forEach { flag ->
+                Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 2.dp)) {
+                    Text("•", color = CyberTextMuted, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp, top = 1.dp))
+                    Text(flag, color = CyberTextSecondary, fontSize = 12.sp)
                 }
             }
         }
@@ -814,178 +515,94 @@ private fun HeuristicCard(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Action buttons row
+// Action row
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun ActionRow(
-    result: UrlScanResult,
+    result     : UrlScanUiState.Result,
     onWhitelist: () -> Unit,
-    onReset: () -> Unit,
-    modifier: Modifier = Modifier
+    onScanAgain: () -> Unit
 ) {
-    var whitelisted by remember { mutableStateOf(result.isWhitelisted) }
-
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-
-        // Saved-to-history indicator
-        if (result.savedToHistory) {
-            Row(
-                modifier          = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(CyberGreen.copy(alpha = 0.08f))
-                    .border(0.5.dp, CyberGreen.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector        = Icons.Rounded.History,
-                    contentDescription = null,
-                    tint               = CyberGreen,
-                    modifier           = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text     = "Saved to Scan History",
-                    fontSize = 12.sp,
-                    color    = CyberGreen
-                )
-            }
-        }
-
-        Row(
-            modifier            = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Whitelist button
-            OutlinedButton(
-                onClick  = {
-                    if (!whitelisted) {
-                        onWhitelist()
-                        whitelisted = true
-                    }
-                },
-                enabled  = !whitelisted,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape  = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (whitelisted) CyberGreen.copy(alpha = 0.4f) else CyberCyan.copy(alpha = 0.5f)
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor         = if (whitelisted) CyberGreen else CyberCyan,
-                    disabledContentColor = CyberGreen
-                )
-            ) {
-                Icon(
-                    imageVector        = if (whitelisted) Icons.Rounded.VerifiedUser else Icons.Rounded.LockOpen,
-                    contentDescription = null,
-                    modifier           = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text     = if (whitelisted) "Whitelisted" else "Whitelist URL",
-                    fontSize = 13.sp
-                )
-            }
-
-            // Scan another button
-            Button(
-                onClick  = onReset,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape  = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = CyberCyan,
-                    contentColor   = CyberBackground
-                )
-            ) {
-                Icon(
-                    imageVector        = Icons.Rounded.Search,
-                    contentDescription = null,
-                    modifier           = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "Scan Another", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Idle placeholder
-// ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun IdlePlaceholder(modifier: Modifier = Modifier) {
-    Column(
-        modifier            = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier              = Modifier.fillMaxWidth()
     ) {
-        Box(
-            modifier = Modifier
-                .size(80.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(CyberCyan.copy(alpha = 0.15f), Color.Transparent)
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector        = Icons.Rounded.Language,
-                contentDescription = null,
-                tint               = CyberCyan.copy(alpha = 0.6f),
-                modifier           = Modifier.size(38.dp)
-            )
+        if (!result.isWhitelisted && result.verdict != "PHISHING") {
+            TextButton(
+                onClick  = onWhitelist,
+                modifier = Modifier.weight(1f),
+                colors   = ButtonDefaults.textButtonColors(contentColor = CyberCyan)
+            ) {
+                Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Whitelist URL", fontSize = 12.sp)
+            }
+        } else if (result.isWhitelisted) {
+            Box(
+                modifier          = Modifier.weight(1f),
+                contentAlignment  = Alignment.Center
+            ) {
+                Text("✓ Whitelisted", color = CyberGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
 
-        Text(
-            text       = "Enter a URL above",
-            fontSize   = 16.sp,
-            fontWeight = FontWeight.Medium,
-            color      = CyberTextSecondary
-        )
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Button(
+            onClick  = onScanAgain,
+            modifier = Modifier.weight(1f),
+            shape    = RoundedCornerShape(12.dp),
+            colors   = ButtonDefaults.buttonColors(containerColor = CyberSurface2)
         ) {
-            listOf(
-                "• ML backend classifier (10 phishing features)",
-                "• Local heuristic engine (instant, offline-capable)",
-                "• Typo-squatting + brand-abuse detection",
-                "• Automatic history logging"
-            ).forEach { line ->
-                Text(text = line, fontSize = 12.sp, color = CyberTextMuted)
+            Text("Scan Another", fontSize = 12.sp, color = CyberTextPrimary)
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Error card
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun ErrorCard(message: String, onDismiss: () -> Unit) {
+    Card(
+        colors   = CardDefaults.cardColors(containerColor = CyberRed.copy(alpha = 0.1f)),
+        shape    = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier              = Modifier.padding(12.dp),
+            verticalAlignment     = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier          = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.Warning, contentDescription = null, tint = CyberRed, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(message, color = CyberRed, fontSize = 12.sp)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+                Icon(Icons.Rounded.Clear, contentDescription = "Dismiss", tint = CyberRed, modifier = Modifier.size(16.dp))
             }
         }
     }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Shared composables
+// Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun SectionHeader(title: String, subtitle: String) {
-    Column {
-        Text(
-            text       = title,
-            fontSize   = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color      = CyberTextPrimary
-        )
-        Text(
-            text     = subtitle,
-            fontSize = 11.sp,
-            color    = CyberTextMuted
-        )
-    }
+private fun SectionLabel(text: String) {
+    Text(
+        text       = text,
+        color      = CyberCyan,
+        fontSize   = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.5.sp
+    )
 }
+
+/** Tiny helper so destructuring works in VerdictCard without a named data class. */
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

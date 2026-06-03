@@ -3,7 +3,6 @@ package com.badruddin.fypcybershield.utils
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.content.pm.PackageInfo
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,19 +40,6 @@ object ApkScannerUtils {
             val isUpdatedSystemApp = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
             
             !isSystemApp && !isUpdatedSystemApp
-        }
-    }
-    fun getApkPermissions(context: Context, apkPath: String): List<String> {
-        val packageManager = context.packageManager
-        return try {
-            // GET_PERMISSIONS flag tells Android to extract the permissions list
-            val packageInfo: PackageInfo? = packageManager.getPackageArchiveInfo(
-                apkPath,
-                PackageManager.GET_PERMISSIONS
-            )
-            packageInfo?.requestedPermissions?.toList() ?: emptyList()
-        } catch (e: Exception) {
-            emptyList()
         }
     }
 
@@ -105,6 +91,49 @@ object ApkScannerUtils {
         } catch (e: Exception) {
             e.printStackTrace()
             return@withContext null
+        }
+    }
+
+    /**
+     * Extract the list of permissions declared in an APK file's AndroidManifest.xml.
+     * Works on both installed apps and raw APK files on disk.
+     *
+     * @param context   Application context.
+     * @param apkPath   Absolute path to the APK file (from [ApplicationInfo.sourceDir] or Downloads).
+     * @return Sorted list of permission strings (e.g. "android.permission.CAMERA"), empty if unreadable.
+     */
+    fun getApkPermissions(context: Context, apkPath: String): List<String> {
+        return try {
+            val pm = context.packageManager
+            val info = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_PERMISSIONS)
+            info?.requestedPermissions?.toList()?.sorted() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Extract the list of permissions for an already-installed package by name.
+     *
+     * @param context     Application context.
+     * @param packageName Android package name (e.g. "com.whatsapp").
+     * @return Sorted list of declared permission strings, empty if not found.
+     */
+    fun getInstalledAppPermissions(context: Context, packageName: String): List<String> {
+        return try {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            }
+            info.requestedPermissions?.toList()?.sorted() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 

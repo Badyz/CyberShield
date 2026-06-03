@@ -11,7 +11,6 @@ import com.badruddin.fypcybershield.data.remote.dto.HashScanRequest
 import com.badruddin.fypcybershield.domain.model.ScanResult
 import com.badruddin.fypcybershield.domain.model.ThreatSeverity
 import com.badruddin.fypcybershield.utils.ApkScannerUtils
-import com.badruddin.fypcybershield.utils.SecurityConstants
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -23,10 +22,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 // ── UI-layer models ───────────────────────────────────────────────────────────
+
+/**
+ * Holds data for the "Malicious App Detected" uninstall prompt.
+ * Non-null when the scan finds a MALICIOUS verdict and the UI should show the dialog.
+ */
+data class MaliciousAppInfo(
+    val packageName: String,
+    val verdict: String,      // "MALICIOUS" or "SUSPICIOUS"
+    val threatScore: Float    // 0..100
+)
 
 /** Represents the current state of the security scan. */
 enum class ScanState {
@@ -56,21 +64,24 @@ data class ActivityItem(
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
-    private val apiService: CyberShieldApiService,
     @ApplicationContext private val context: Context,
+    private val apiService: CyberShieldApiService,
     private val scanLogDao: ScanLogDao,
     private val userWhitelistDao: UserWhitelistDao
 ) : ViewModel() {
 
     // ── Mutable state ──────────────────────────────────────────────────────────
 
-    private val _scanState    = MutableStateFlow(ScanState.IDLE)
-    private val _scanProgress = MutableStateFlow<ScanProgress?>(null)
-    private val _errorMessage = MutableStateFlow<String?>(null)
+    private val _scanState       = MutableStateFlow(ScanState.IDLE)
+    private val _scanProgress    = MutableStateFlow<ScanProgress?>(null)
+    private val _errorMessage    = MutableStateFlow<String?>(null)
+    /** Non-null when a MALICIOUS app is found and the uninstall dialog should show. */
+    private val _maliciousAppInfo = MutableStateFlow<MaliciousAppInfo?>(null)
 
-    val scanState:    StateFlow<ScanState>     = _scanState.asStateFlow()
-    val scanProgress: StateFlow<ScanProgress?> = _scanProgress.asStateFlow()
-    val errorMessage: StateFlow<String?>       = _errorMessage.asStateFlow()
+    val scanState:       StateFlow<ScanState>        = _scanState.asStateFlow()
+    val scanProgress:    StateFlow<ScanProgress?>    = _scanProgress.asStateFlow()
+    val errorMessage:    StateFlow<String?>          = _errorMessage.asStateFlow()
+    val maliciousAppInfo: StateFlow<MaliciousAppInfo?> = _maliciousAppInfo.asStateFlow()
 
     private var scanJob: Job? = null
 
@@ -153,34 +164,31 @@ class DashboardViewModel @Inject constructor(
                         total          = total,
                         currentPackage = appInfo.packageName
                     )
-                    // Check for dangerous permissions — used to upgrade scan verdict to SUSPICIOUS
-                    val permissions = ApkScannerUtils.getApkPermissions(context, appInfo.sourceDir)
-                    val hasHighRiskPermissions = permissions.any {
-                        SecurityConstants.DANGEROUS_PERMISSIONS.contains(it)
-                    }
 
                     try {
                         // a. Compute SHA-256 (IO-bound, 8 KB chunked)
                         val sha256 = ApkScannerUtils.calculateSha256(appInfo.sourceDir)
                             ?: continue   // skip if file is unreadable
 
-                        // b. Send to backend VirusTotal proxy
+                        // b. Extract declared permissions from the APK manifest
+                        val permissions = ApkScannerUtils.getApkPermissions(
+                            context, appInfo.sourceDir
+                        )
+
+                        // c. Send to backend VirusTotal proxy (with permission list for heuristics)
                         val response = apiService.scanHash(
                             HashScanRequest(
                                 sha256Hash  = sha256,
-                                packageName = appInfo.packageName
+                                packageName = appInfo.packageName,
+                                permissions = permissions
                             )
                         )
 
-                        // c. Determine verdict — upgrade CLEAN → SUSPICIOUS when
-                        //    dangerous permissions are present (defence-in-depth)
+                        // c. Persist result
                         val verdict = when (response.verdict.uppercase()) {
                             "MALICIOUS"  -> ScanResult.MALICIOUS.name
                             "SUSPICIOUS" -> ScanResult.SUSPICIOUS.name
-                            "CLEAN"      -> if (hasHighRiskPermissions)
-                                                ScanResult.SUSPICIOUS.name
-                                            else
-                                                ScanResult.CLEAN.name
+                            "CLEAN"      -> ScanResult.CLEAN.name
                             else         -> ScanResult.ERROR.name
                         }
                         scanLogDao.insertScanLog(
@@ -194,6 +202,15 @@ class DashboardViewModel @Inject constructor(
                         if (verdict == ScanResult.MALICIOUS.name ||
                             verdict == ScanResult.SUSPICIOUS.name) {
                             foundThreats = true
+                        }
+
+                        // Prompt the user to uninstall if MALICIOUS
+                        if (verdict == ScanResult.MALICIOUS.name) {
+                            _maliciousAppInfo.value = MaliciousAppInfo(
+                                packageName = appInfo.packageName,
+                                verdict     = verdict,
+                                threatScore = response.threatScore
+                            )
                         }
 
                     } catch (e: CancellationException) {
@@ -229,6 +246,16 @@ class DashboardViewModel @Inject constructor(
         _errorMessage.value = null
     }
 
+    /** Dismiss the malicious-app uninstall dialog without uninstalling. */
+    fun dismissMaliciousPrompt() {
+        _maliciousAppInfo.value = null
+    }
+
+    /** Dismiss the dialog — the OS uninstall intent is launched from the UI layer. */
+    fun onUninstallConfirmed() {
+        _maliciousAppInfo.value = null
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private fun ScanLogEntity.toActivityItem(): ActivityItem {
@@ -254,12 +281,16 @@ class DashboardViewModel @Inject constructor(
     }
 
     private fun formatTimeAgo(timestamp: Long): String {
-        val diff = System.currentTimeMillis() - timestamp
+        val diffMs  = System.currentTimeMillis() - timestamp
+        val seconds = diffMs / 1_000L
+        val minutes = seconds / 60L
+        val hours   = minutes / 60L
+        val days    = hours   / 24L
         return when {
-            diff < TimeUnit.MINUTES.toMillis(1) -> "Just now"
-            diff < TimeUnit.HOURS.toMillis(1)   -> "${TimeUnit.MILLISECONDS.toMinutes(diff)}m ago"
-            diff < TimeUnit.DAYS.toMillis(1)    -> "${TimeUnit.MILLISECONDS.toHours(diff)}h ago"
-            else                                -> "${TimeUnit.MILLISECONDS.toDays(diff)}d ago"
+            seconds < 60  -> "Just now"
+            minutes < 60  -> "${minutes}m ago"
+            hours   < 24  -> "${hours}h ago"
+            else          -> "${days}d ago"
         }
     }
 

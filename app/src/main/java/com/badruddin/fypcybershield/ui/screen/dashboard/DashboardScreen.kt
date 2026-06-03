@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -39,6 +41,9 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,10 +52,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +88,7 @@ import com.badruddin.fypcybershield.ui.theme.CyberTextPrimary
 import com.badruddin.fypcybershield.ui.theme.CyberTextSecondary
 import com.badruddin.fypcybershield.ui.viewmodel.ActivityItem
 import com.badruddin.fypcybershield.ui.viewmodel.DashboardViewModel
+import com.badruddin.fypcybershield.ui.viewmodel.MaliciousAppInfo
 import com.badruddin.fypcybershield.ui.viewmodel.ScanProgress
 import com.badruddin.fypcybershield.ui.viewmodel.ScanState
 
@@ -94,14 +102,16 @@ fun DashboardScreen(
     onNavigateToHistory: () -> Unit  = {},
     onNavigateToSettings: () -> Unit = {}
 ) {
-    val scanState       by viewModel.scanState.collectAsStateWithLifecycle()
-    val scanProgress    by viewModel.scanProgress.collectAsStateWithLifecycle()
-    val errorMessage    by viewModel.errorMessage.collectAsStateWithLifecycle()
-    val activityItems   by viewModel.activityItems.collectAsStateWithLifecycle()
-    val threatCount     by viewModel.threatCount.collectAsStateWithLifecycle()
-    val scanCount       by viewModel.scanCount.collectAsStateWithLifecycle()
-    val lastScanTimeAgo by viewModel.lastScanTimeAgo.collectAsStateWithLifecycle()
+    val scanState        by viewModel.scanState.collectAsStateWithLifecycle()
+    val scanProgress     by viewModel.scanProgress.collectAsStateWithLifecycle()
+    val errorMessage     by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val activityItems    by viewModel.activityItems.collectAsStateWithLifecycle()
+    val threatCount      by viewModel.threatCount.collectAsStateWithLifecycle()
+    val scanCount        by viewModel.scanCount.collectAsStateWithLifecycle()
+    val lastScanTimeAgo  by viewModel.lastScanTimeAgo.collectAsStateWithLifecycle()
+    val maliciousAppInfo by viewModel.maliciousAppInfo.collectAsStateWithLifecycle()
 
+    val context           = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Show error messages as a snackbar
@@ -110,6 +120,29 @@ fun DashboardScreen(
             snackbarHostState.showSnackbar(errorMessage!!)
             viewModel.clearError()
         }
+    }
+
+    // ── Malicious-app uninstall dialog ────────────────────────────────────────
+    maliciousAppInfo?.let { info ->
+        MaliciousAppDialog(
+            info      = info,
+            onDismiss = viewModel::dismissMaliciousPrompt,
+            onUninstall = {
+                viewModel.onUninstallConfirmed()
+                // Use ACTION_DELETE (works on all Android versions including 14)
+                // Do NOT set EXTRA_RETURN_RESULT=true here — we're calling
+                // startActivity(), not startActivityForResult(), so setting it
+                // causes the system to silently discard the request on Android 12+.
+                // Do NOT set FLAG_ACTIVITY_NEW_TASK — we are already in the
+                // foreground (called from a button click) so this flag is not needed
+                // and can cause the uninstall intent to be dropped on some OEM ROMs.
+                val intent = Intent(
+                    Intent.ACTION_DELETE,
+                    Uri.fromParts("package", info.packageName, null)
+                )
+                context.startActivity(intent)
+            }
+        )
     }
 
     Scaffold(
@@ -806,6 +839,133 @@ private fun ActivityItemCard(
             }
         }
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Malicious App Uninstall Dialog
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun MaliciousAppDialog(
+    info: MaliciousAppInfo,
+    onDismiss: () -> Unit,
+    onUninstall: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor   = CyberSurface,
+        iconContentColor = CyberRed,
+        icon = {
+            Icon(
+                imageVector        = Icons.Rounded.GppBad,
+                contentDescription = null,
+                modifier           = Modifier.size(40.dp),
+                tint               = CyberRed
+            )
+        },
+        title = {
+            Text(
+                text       = "⚠ Malicious App Detected",
+                color      = CyberRed,
+                fontWeight = FontWeight.Bold,
+                fontSize   = 17.sp
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text  = "This app has been flagged as malicious by VirusTotal.",
+                    color = CyberTextSecondary,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                // Package name chip
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CyberRed.copy(alpha = 0.10f))
+                        .border(1.dp, CyberRed.copy(alpha = 0.30f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text     = "Package",
+                            color    = CyberTextMuted,
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            text       = info.packageName,
+                            color      = CyberTextPrimary,
+                            fontSize   = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines   = 2,
+                            overflow   = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text     = "Verdict",
+                                color    = CyberTextMuted,
+                                fontSize = 10.sp
+                            )
+                            Text(
+                                text       = info.verdict,
+                                color      = CyberRed,
+                                fontSize   = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text     = "Threat Score",
+                                color    = CyberTextMuted,
+                                fontSize = 10.sp
+                            )
+                            Text(
+                                text       = "${info.threatScore.toInt()}%",
+                                color      = CyberAmber,
+                                fontSize   = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text     = "We strongly recommend uninstalling this app immediately to protect your device.",
+                    color    = CyberTextMuted,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onUninstall,
+                colors  = ButtonDefaults.buttonColors(containerColor = CyberRed)
+            ) {
+                Text(
+                    text       = "Uninstall Now",
+                    fontWeight = FontWeight.Bold,
+                    fontSize   = 13.sp
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text  = "Dismiss",
+                    color = CyberTextSecondary
+                )
+            }
+        }
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

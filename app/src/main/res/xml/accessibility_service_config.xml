@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    CyberShield Accessibility Service Configuration
+    ─────────────────────────────────────────────────────────────���───────────────
+    This file configures the AccessibilityService that monitors supported
+    messaging and browser apps for phishing URLs in real time.
+
+    The service only captures WINDOW_CONTENT_CHANGED and VIEW_TEXT_CHANGED
+    events from the explicitly listed packageNames — no other app data is read.
+    ─────────────────────────────────────────────────────────────────────────────
+-->
+<accessibility-service
+    xmlns:android="http://schemas.android.com/apk/res/android"
+
+    android:accessibilityEventTypes="typeWindowContentChanged|typeViewTextChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="300"
+
+    android:settingsActivity=".MainActivity" />

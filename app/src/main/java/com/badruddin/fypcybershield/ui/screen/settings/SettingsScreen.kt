@@ -2,6 +2,7 @@ package com.badruddin.fypcybershield.ui.screen.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -19,22 +20,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.rounded.Api
-import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,10 +68,9 @@ import com.badruddin.fypcybershield.ui.theme.CyberRed
 import com.badruddin.fypcybershield.ui.theme.CyberSurface
 import com.badruddin.fypcybershield.ui.theme.CyberSurfaceVariant
 import com.badruddin.fypcybershield.ui.theme.CyberTextMuted
-import com.badruddin.fypcybershield.data.remote.dto.MlStatusDto
-import com.badruddin.fypcybershield.ui.theme.CyberSurface2
 import com.badruddin.fypcybershield.ui.theme.CyberTextPrimary
 import com.badruddin.fypcybershield.ui.theme.CyberTextSecondary
+import com.badruddin.fypcybershield.data.remote.dto.ModelMetricsDto
 import com.badruddin.fypcybershield.ui.viewmodel.ConnectionStatus
 import com.badruddin.fypcybershield.ui.viewmodel.MlMetricsState
 import com.badruddin.fypcybershield.ui.viewmodel.SettingsViewModel
@@ -89,8 +86,9 @@ fun SettingsScreen(
     val scanCount        by viewModel.scanCount.collectAsStateWithLifecycle()
     val whitelistCount   by viewModel.whitelistCount.collectAsStateWithLifecycle()
     val toastMessage     by viewModel.toastMessage.collectAsStateWithLifecycle()
-    val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
-    val mlMetricsState   by viewModel.mlMetricsState.collectAsStateWithLifecycle()
+    val connectionStatus  by viewModel.connectionStatus.collectAsStateWithLifecycle()
+    val mlMetricsState    by viewModel.mlMetricsState.collectAsStateWithLifecycle()
+    val apkMonitorRunning by viewModel.apkMonitorRunning.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -183,9 +181,32 @@ fun SettingsScreen(
                 )
             }
 
+            // ── APK Download Monitor toggle ───────────────────────────────
+            item {
+                SettingsItem(
+                    icon     = Icons.Rounded.FolderOpen,
+                    iconTint = if (apkMonitorRunning) CyberGreen else CyberTextMuted,
+                    title    = "APK Download Monitor",
+                    subtitle = if (apkMonitorRunning)
+                        "Active — watching Downloads folder for new APKs"
+                    else
+                        "Inactive — tap Start to enable background scanning",
+                    trailing = {
+                        ActionButton(
+                            label   = if (apkMonitorRunning) "Stop" else "Start",
+                            color   = if (apkMonitorRunning) CyberRed else CyberGreen,
+                            onClick = {
+                                if (apkMonitorRunning) viewModel.stopApkMonitor()
+                                else viewModel.startApkMonitor()
+                            }
+                        )
+                    }
+                )
+            }
+
             item { SectionDivider() }
 
-            // ── ML Engine (Objective 2) ───────────────────────────────────
+            // ── ML Detection Engine (Objective 2) ────────────────────────
             item { SectionHeader("ML Detection Engine") }
 
             item {
@@ -271,262 +292,115 @@ fun SettingsScreen(
     }
 }
 
-// ─────────────────────────────────────────────���───────────────────────────────
-// ML Engine card — Objective 2: RF vs LR vs SVM comparison
 // ─────────────────────────────────────────────────────────────────────────────
+// ML Engine card — Objective 2 algorithm comparison table
+// ─────────────────��───────────────────────────────────────────────────────────
 
 @Composable
 private fun MlEngineCard(
-    state: MlMetricsState,
-    onLoad: () -> Unit,
+    state   : MlMetricsState,
+    onLoad  : () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors   = CardDefaults.cardColors(containerColor = CyberSurface),
-        shape    = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CyberSurfaceVariant)
+            .border(1.dp, CyberBorder, RoundedCornerShape(12.dp))
+            .padding(16.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-
-            // Header row
-            Row(
-                modifier          = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(CyberCyan.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector        = Icons.Rounded.AutoGraph,
-                        contentDescription = null,
-                        tint               = CyberCyan,
-                        modifier           = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text       = "Algorithm Comparison",
-                        fontSize   = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color      = CyberTextPrimary
-                    )
-                    Text(
-                        text     = "Random Forest  •  Logistic Regression  •  SVM",
-                        fontSize = 11.sp,
-                        color    = CyberTextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            when (state) {
-                is MlMetricsState.Idle -> {
-                    ActionButton(
-                        label   = "Load Metrics",
-                        color   = CyberCyan,
-                        enabled = true,
-                        onClick = onLoad
-                    )
-                }
-
-                is MlMetricsState.Loading -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier  = Modifier.size(18.dp),
-                            color     = CyberCyan,
-                            strokeCap = StrokeCap.Round
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text     = "Fetching ML metrics…",
-                            fontSize = 13.sp,
-                            color    = CyberTextMuted
-                        )
-                    }
-                }
-
-                is MlMetricsState.Error -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector        = Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint               = CyberRed,
-                            modifier           = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text     = state.message,
-                            fontSize = 12.sp,
-                            color    = CyberRed,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    ActionButton(
-                        label   = "Retry",
-                        color   = CyberAmber,
-                        enabled = true,
-                        onClick = onLoad
-                    )
-                }
-
-                is MlMetricsState.Loaded -> {
-                    MlMetricsTable(dto = state.dto)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    ActionButton(
-                        label   = "Refresh",
-                        color   = CyberCyan,
-                        enabled = true,
-                        onClick = onLoad
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MlMetricsTable(dto: MlStatusDto) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-
-        // Dataset info
+        // Header row
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier              = Modifier.fillMaxWidth(),
+            verticalAlignment     = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            MetaBadge(label = "Dataset", value = "${dto.datasetSize} samples")
-            MetaBadge(label = "Features", value = "${dto.featureCount} extracted")
-            val trainedLabel = if (dto.isTrained) "Ready" else "Training…"
-            val trainedColor = if (dto.isTrained) CyberGreen else CyberAmber
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(trainedColor.copy(alpha = 0.12f))
-                    .border(0.5.dp, trainedColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(text = trainedLabel, fontSize = 10.sp, color = trainedColor)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Algorithm Comparison", color = CyberTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("RF vs LR vs SVM accuracy & speed", color = CyberTextMuted, fontSize = 12.sp)
             }
+            ActionButton(
+                label   = if (state is MlMetricsState.Loading) "…" else "Load",
+                color   = CyberCyan,
+                onClick = onLoad,
+                enabled = state !is MlMetricsState.Loading
+            )
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // Best model banner
-        if (dto.isTrained && dto.bestModel.isNotBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(CyberGreen.copy(alpha = 0.08f))
-                    .border(0.5.dp, CyberGreen.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector        = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
-                    tint               = CyberGreen,
-                    modifier           = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text       = "Best model: ${dto.bestModel}",
-                    fontSize   = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color      = CyberGreen
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-        }
-
-        // Column headers
-        if (dto.models.isNotEmpty()) {
-            HorizontalDivider(color = CyberSurface2)
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text("Model",     fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(1.7f))
-                Text("Acc",       fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(0.7f))
-                Text("Prec",      fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(0.7f))
-                Text("F1",        fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(0.7f))
-                Text("Train(ms)", fontSize = 10.sp, color = CyberTextMuted, modifier = Modifier.weight(1.1f))
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            HorizontalDivider(color = CyberSurface2)
-        }
-
-        dto.models.forEach { model ->
-            val isBest = model.modelName == dto.bestModel
-            val rowColor = if (isBest) CyberGreen else CyberTextSecondary
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier          = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Shortened name
-                val shortName = when {
-                    model.modelName.contains("Forest")     -> "Rand. Forest"
-                    model.modelName.contains("Logistic")   -> "Log. Reg."
-                    model.modelName.contains("Vector")     -> "SVM"
-                    else                                   -> model.modelName
+        when (state) {
+            is MlMetricsState.Idle    -> { /* nothing shown until user taps Load */ }
+            is MlMetricsState.Loading -> {
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = CyberCyan, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Training models…", color = CyberTextMuted, fontSize = 12.sp)
                 }
+            }
+            is MlMetricsState.Failed  -> {
+                Spacer(Modifier.height(10.dp))
+                Text(state.message, color = CyberRed, fontSize = 12.sp)
+            }
+            is MlMetricsState.Loaded  -> {
+                Spacer(Modifier.height(12.dp))
+
+                // Best model banner
                 Row(
-                    modifier          = Modifier.weight(1.7f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CyberCyan.copy(alpha = 0.1f))
+                        .border(1.dp, CyberCyan.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isBest) {
-                        Icon(
-                            imageVector        = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint               = CyberGreen,
-                            modifier           = Modifier.size(10.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                    Text(
-                        text       = shortName,
-                        fontSize   = 11.sp,
-                        fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Normal,
-                        color      = rowColor
-                    )
+                    Icon(Icons.Rounded.CheckCircle, null, tint = CyberCyan, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Best model: ${state.data.bestModel}", color = CyberCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
-                Text(
-                    text     = "${(model.accuracy * 100).toInt()}%",
-                    fontSize = 11.sp, color = rowColor,
-                    modifier = Modifier.weight(0.7f)
-                )
-                Text(
-                    text     = "${(model.precision * 100).toInt()}%",
-                    fontSize = 11.sp, color = rowColor,
-                    modifier = Modifier.weight(0.7f)
-                )
-                Text(
-                    text     = "${(model.f1Score * 100).toInt()}%",
-                    fontSize = 11.sp, color = rowColor,
-                    modifier = Modifier.weight(0.7f)
-                )
-                Text(
-                    text     = "${model.trainTimeMs.toInt()}",
-                    fontSize = 11.sp, color = rowColor,
-                    modifier = Modifier.weight(1.1f)
-                )
+
+                Spacer(Modifier.height(10.dp))
+
+                // Column headers
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text("Model", color = CyberTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.4f))
+                    Text("Acc",   color = CyberTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f))
+                    Text("Prec",  color = CyberTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f))
+                    Text("F1",    color = CyberTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f))
+                    Text("Train", color = CyberTextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.9f))
+                }
+
+                Spacer(Modifier.height(4.dp))
+                HorizontalDivider(color = CyberBorder, thickness = 1.dp)
+
+                state.data.models.forEach { model ->
+                    Spacer(Modifier.height(6.dp))
+                    MlMetricRow(model = model, isBest = model.name == state.data.bestModel)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun MetaBadge(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text = label, fontSize = 9.sp,  color = CyberTextMuted)
-        Text(text = value, fontSize = 11.sp, color = CyberCyan, fontWeight = FontWeight.SemiBold)
+private fun MlMetricRow(model: ModelMetricsDto, isBest: Boolean) {
+    val rowColor = if (isBest) CyberCyan else CyberTextSecondary
+    Row(
+        modifier          = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text       = model.name.replace("Forest", "F.").replace("Regression", "Reg.").replace("LinearSVC", "SVM"),
+            color      = rowColor,
+            fontSize   = 11.sp,
+            fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Normal,
+            modifier   = Modifier.weight(1.4f)
+        )
+        Text("${(model.accuracy  * 100).toInt()}%", color = rowColor, fontSize = 11.sp, modifier = Modifier.weight(0.8f))
+        Text("${(model.precision * 100).toInt()}%", color = rowColor, fontSize = 11.sp, modifier = Modifier.weight(0.8f))
+        Text("${(model.f1Score   * 100).toInt()}%", color = rowColor, fontSize = 11.sp, modifier = Modifier.weight(0.8f))
+        Text("${model.trainTimeMs}ms",              color = rowColor, fontSize = 11.sp, modifier = Modifier.weight(0.9f))
     }
 }
 

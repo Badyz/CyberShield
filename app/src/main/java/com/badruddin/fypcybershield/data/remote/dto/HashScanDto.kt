@@ -12,7 +12,9 @@ import com.google.gson.annotations.SerializedName
  */
 data class HashScanRequest(
     @SerializedName("sha256_hash")  val sha256Hash: String,
-    @SerializedName("package_name") val packageName: String? = null
+    @SerializedName("package_name") val packageName: String? = null,
+    /** Declared permissions extracted from the APK manifest — used for heuristic analysis. */
+    @SerializedName("permissions")  val permissions: List<String> = emptyList()
 )
 
 /**

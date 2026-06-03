@@ -7,6 +7,7 @@ import com.badruddin.fypcybershield.data.local.dao.ScanLogDao
 import com.badruddin.fypcybershield.data.local.dao.UserWhitelistDao
 import com.badruddin.fypcybershield.data.remote.api.CyberShieldApiService
 import com.badruddin.fypcybershield.data.remote.dto.MlStatusDto
+import com.badruddin.fypcybershield.service.ApkDownloadObserverService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,12 +18,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** Represents the live state of the ML model comparison fetch. */
+/** Represents the live state of the ML metrics fetch. */
 sealed class MlMetricsState {
-    data object Idle                         : MlMetricsState()
-    data object Loading                      : MlMetricsState()
-    data class  Loaded(val dto: MlStatusDto) : MlMetricsState()
-    data class  Error(val message: String)   : MlMetricsState()
+    data object Idle     : MlMetricsState()
+    data object Loading  : MlMetricsState()
+    data class  Loaded(val data: MlStatusDto) : MlMetricsState()
+    data class  Failed(val message: String)   : MlMetricsState()
 }
 
 /** Represents the live state of the backend connectivity test. */
@@ -35,7 +36,7 @@ sealed class ConnectionStatus {
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
     private val apiService: CyberShieldApiService,
     private val scanLogDao: ScanLogDao,
     private val userWhitelistDao: UserWhitelistDao
@@ -45,6 +46,22 @@ class SettingsViewModel @Inject constructor(
     val appVersion: String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
     }.getOrDefault("1.0.0")
+
+    /** Whether the APK Download Monitor foreground service is currently active. */
+    private val _apkMonitorRunning = MutableStateFlow(false)
+    val apkMonitorRunning: StateFlow<Boolean> = _apkMonitorRunning.asStateFlow()
+
+    /** Start the APK Download Observer foreground service (user-initiated). */
+    fun startApkMonitor() {
+        runCatching { ApkDownloadObserverService.start(context) }
+        _apkMonitorRunning.value = true
+    }
+
+    /** Stop the APK Download Observer foreground service. */
+    fun stopApkMonitor() {
+        runCatching { ApkDownloadObserverService.stop(context) }
+        _apkMonitorRunning.value = false
+    }
 
     /** Live count of scan log records — shown in the settings list. */
     val scanCount: StateFlow<Int> = scanLogDao.getScanCount()
@@ -62,7 +79,7 @@ class SettingsViewModel @Inject constructor(
     private val _connectionStatus = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Idle)
     val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
 
-    /** Live state for the ML model comparison metrics fetch. */
+    /** Live ML metrics state. */
     private val _mlMetricsState = MutableStateFlow<MlMetricsState>(MlMetricsState.Idle)
     val mlMetricsState: StateFlow<MlMetricsState> = _mlMetricsState.asStateFlow()
 
@@ -91,18 +108,18 @@ class SettingsViewModel @Inject constructor(
 
     /**
      * Fetch ML model comparison metrics from GET /api/v1/ml/status.
-     * Updates [mlMetricsState] with the comparison table for RF, LR, and SVM.
+     * Updates [mlMetricsState] with the result.
      */
     fun fetchMlMetrics() {
         if (_mlMetricsState.value is MlMetricsState.Loading) return
         viewModelScope.launch {
             _mlMetricsState.value = MlMetricsState.Loading
             try {
-                val dto = apiService.getMlStatus()
-                _mlMetricsState.value = MlMetricsState.Loaded(dto)
+                val status = apiService.getMlStatus()
+                _mlMetricsState.value = MlMetricsState.Loaded(status)
             } catch (e: Exception) {
-                _mlMetricsState.value = MlMetricsState.Error(
-                    e.localizedMessage ?: "Could not fetch ML metrics"
+                _mlMetricsState.value = MlMetricsState.Failed(
+                    e.localizedMessage ?: "Could not reach backend"
                 )
             }
         }

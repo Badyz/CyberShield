@@ -3,8 +3,8 @@ package com.badruddin.fypcybershield.data.remote.api
 import com.badruddin.fypcybershield.data.remote.dto.AnalyseRequestDto
 import com.badruddin.fypcybershield.data.remote.dto.HashScanRequest
 import com.badruddin.fypcybershield.data.remote.dto.HashScanResponse
-import com.badruddin.fypcybershield.data.remote.dto.MlStatusDto
 import com.badruddin.fypcybershield.data.remote.dto.ThreatDto
+import com.badruddin.fypcybershield.data.remote.dto.MlStatusDto
 import com.badruddin.fypcybershield.data.remote.dto.UrlScanRequest
 import com.badruddin.fypcybershield.data.remote.dto.UrlScanResponse
 import retrofit2.http.Body
@@ -67,17 +67,6 @@ interface CyberShieldApiService {
     @POST("scan/hash")
     suspend fun scanHash(@Body request: HashScanRequest): HashScanResponse
 
-    @POST("api/v1/scan/url")
-    suspend fun scanUrl(@Body request: UrlScanRequest): UrlScanResponse
-
-    /**
-     * Fetch ML model comparison metrics for all three candidate algorithms
-     * (Random Forest, Logistic Regression, Support Vector Machine).
-     * Displayed in the Settings screen — Objective 2 of the FYP.
-     */
-    @GET("api/v1/ml/status")
-    suspend fun getMlStatus(): MlStatusDto
-
     // ── POST /analyse ─────────────────────────────────────────────────────────
 
     /**
@@ -89,4 +78,22 @@ interface CyberShieldApiService {
     @POST("analyse")
     suspend fun analyseTarget(@Body request: AnalyseRequestDto): ThreatDto
 
+    // ── POST /api/v1/scan/url ─────────────────────────────────────────────────
+
+    /**
+     * ML-based phishing URL classifier.
+     * Extracts 10 lexical features and runs them through the trained
+     * Random Forest / Logistic Regression / SVM ensemble on the backend.
+     *
+     * Called by [CyberShieldAccessibilityService] when a URL is detected
+     * in a supported messaging app.
+     */
+    @POST("api/v1/scan/url")
+    suspend fun scanUrl(@Body request: UrlScanRequest): UrlScanResponse
+
+    // ── GET /api/v1/ml/status ──────────────────────────��──────────────────────
+
+    /** Retrieve ML model comparison metrics (accuracy, precision, F1, train time). */
+    @GET("api/v1/ml/status")
+    suspend fun getMlStatus(): MlStatusDto
 }

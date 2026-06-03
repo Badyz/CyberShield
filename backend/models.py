@@ -6,26 +6,23 @@ and the Android Retrofit client.  Any change here must be mirrored
 in the Kotlin DTO files under data/remote/dto/.
 """
 
-from __future__ import annotations   # MUST be first import
+from __future__ import annotations
 
 import re
 import time
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Shared regex
-# ─────────────────────��───────────────────────────────────────────────────────
-
-SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+from typing import List
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Enumerations
 # ─────────────────────────────────────────────────────────────────────────────
+
+SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+
 
 class Verdict(str, Enum):
     """
@@ -61,6 +58,11 @@ class ThreatSeverity(str, Enum):
 class HashScanRequest(BaseModel):
     """
     Sent by the Android client to POST /scan/hash.
+
+    Fields
+    ------
+    sha256_hash  : Lowercase or uppercase hex SHA-256 digest of the APK.
+    package_name : Optional Android package name for labelling the result.
     """
     sha256_hash: str = Field(
         ...,
@@ -75,6 +77,10 @@ class HashScanRequest(BaseModel):
         examples=["com.example.malicious"],
         description="Android package name — used for labelling only, not for lookup"
     )
+    permissions: List[str] = Field(
+        default_factory=list,
+        description="Declared permissions from the APK AndroidManifest.xml — used for heuristic analysis"
+    )
 
     @field_validator("sha256_hash")
     @classmethod
@@ -84,39 +90,40 @@ class HashScanRequest(BaseModel):
                 "sha256_hash must be a 64-character hexadecimal string "
                 "(digits 0-9 and letters a-f / A-F)"
             )
-        return v.lower()
+        return v.lower()   # normalise to lowercase for consistent VT lookup
 
 
 class HashScanResponse(BaseModel):
     """
     Returned by POST /scan/hash and POST /analyse.
+
     The Android side deserialises this into HashScanDto (Kotlin).
     """
-    sha256_hash:      str           = Field(description="Normalised SHA-256 hex digest")
-    package_name:     Optional[str] = Field(default=None)
+    sha256_hash:     str            = Field(description="Normalised SHA-256 hex digest")
+    package_name:    Optional[str]  = Field(default=None)
 
-    # ── Core threat metrics ────────────────────────────────────────────────
-    threat_score:     float         = Field(
+    # ── Core threat metrics ───────────────────────────────────────────────────
+    threat_score:    float          = Field(
         ge=0.0, le=100.0,
         description="Weighted threat percentage: (malicious×1 + suspicious×0.5) / total × 100"
     )
-    verdict:          Verdict       = Field(description="Human-readable threat verdict")
+    verdict:         Verdict        = Field(description="Human-readable threat verdict")
 
-    # ── Raw VirusTotal engine counts ──────────────────────────────────────
+    # ── Raw VirusTotal engine counts ──────────────────────────────────────────
     malicious_count:  int = Field(default=0, ge=0)
     suspicious_count: int = Field(default=0, ge=0)
     harmless_count:   int = Field(default=0, ge=0)
     undetected_count: int = Field(default=0, ge=0)
     total_engines:    int = Field(default=0, ge=0)
 
-    # ── Metadata ──────────────────────────────────────────────────────────
-    scan_date:        Optional[int] = Field(
+    # ── Metadata ──────────────────────────────────────────────────────────────
+    scan_date:       Optional[int]  = Field(
         default=None,
         description="Unix timestamp of the last VirusTotal analysis"
     )
-    vt_permalink:     str           = Field(description="Direct link to the VT report")
+    vt_permalink:    str            = Field(description="Direct link to the VT report")
 
-    # ── Diagnostic ────────────────────────────────────────────────────────
+    # ── Diagnostic (useful for debugging rate-limit delays) ───────────────────
     queued_wait_secs: float = Field(
         default=0.0,
         description="Seconds the request spent waiting in the rate-limit queue"
@@ -124,32 +131,8 @@ class HashScanResponse(BaseModel):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# /api/v1/scan/url  — ML URL phishing analysis
-# ─────────────────────────────────────────────────────────────────────────────
-
-class UrlScanRequest(BaseModel):
-    """Sent by the Android client to POST /api/v1/scan/url."""
-    url: str = Field(
-        ...,
-        min_length=3,
-        description="The URL to analyse for phishing indicators"
-    )
-
-
-class UrlScanResponse(BaseModel):
-    """
-    Returned by POST /api/v1/scan/url.
-    Android deserialises this into UrlScanDto (Kotlin).
-    """
-    url:                str              = Field(description="The original URL that was analysed")
-    features_extracted: Dict[str, int]  = Field(description="Feature vector used by the ML scorer")
-    ml_prediction:      str             = Field(description="PHISHING or SAFE")
-    confidence_score:   float           = Field(ge=0.0, le=1.0, description="ML confidence 0–1")
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# /analyse  — backward-compatible legacy endpoint
-# ─────────────────────────────────────────────────────────────────────────────
+# /analyse  — backward-compatible with the existing Android ThreatDto
+# ───��─────────────────────────────────────────────────────────────────────────
 
 class AnalyseRequest(BaseModel):
     """
@@ -166,12 +149,13 @@ class AnalyseRequest(BaseModel):
 class ThreatDto(BaseModel):
     """
     Legacy response shape consumed by the existing Android Retrofit interface.
+    Wraps a HashScanResponse so the original endpoint stays backward-compatible.
     """
-    id:          int = Field(default_factory=lambda: int(time.time() * 1000))
+    id:          int    = Field(default_factory=lambda: int(time.time() * 1000))
     name:        str
     description: str
-    severity:    str = Field(description="LOW | MEDIUM | HIGH | CRITICAL")
-    timestamp:   int = Field(default_factory=lambda: int(time.time() * 1000))
+    severity:    str    = Field(description="LOW | MEDIUM | HIGH | CRITICAL")
+    timestamp:   int    = Field(default_factory=lambda: int(time.time() * 1000))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -182,9 +166,7 @@ class HealthResponse(BaseModel):
     status:  str = "ok"
     version: str
     vt_rate_limit_calls_per_minute: int
-    queue_depth: int = Field(
-        description="Number of requests currently waiting in the rate-limit queue"
-    )
+    queue_depth: int = Field(description="Number of requests currently waiting in the rate-limit queue")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -198,30 +180,45 @@ class ErrorDetail(BaseModel):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# /api/v1/ml/status  — ML model comparison metrics (Objective 2)
+# /api/v1/scan/url  — ML-based phishing URL classifier
 # ─────────────────────────────────────────────────────────────────────────────
 
-class ModelMetrics(BaseModel):
+class UrlScanRequest(BaseModel):
+    """Submitted by the Android client to POST /api/v1/scan/url."""
+    url: str = Field(..., min_length=1, description="URL to classify")
+
+
+class UrlScanResponse(BaseModel):
     """
-    Performance metrics for one candidate ML model.
-    Displayed side-by-side in the Android settings screen for comparison.
+    Classification result from the ML phishing detector.
+    Mirrors the Kotlin UrlScanResponse DTO exactly.
     """
-    model_name:        str   = Field(description="Random Forest | Logistic Regression | Support Vector Machine")
-    accuracy:          float = Field(ge=0.0, le=1.0, description="(TP+TN) / total")
-    precision:         float = Field(ge=0.0, le=1.0, description="TP / (TP+FP) on phishing class")
-    recall:            float = Field(ge=0.0, le=1.0, description="TP / (TP+FN) on phishing class")
-    f1_score:          float = Field(ge=0.0, le=1.0, description="Harmonic mean of precision and recall")
-    train_time_ms:     float = Field(ge=0.0, description="Model training duration in milliseconds")
-    inference_time_us: float = Field(ge=0.0, description="Average per-sample inference time in microseconds")
+    url:             str
+    prediction:      str   = Field(description='"PHISHING" or "SAFE"')
+    confidence:      float = Field(ge=0.0, le=1.0)
+    model_used:      str
+    features:        dict  = Field(description="Extracted feature key→value map")
+    heuristic_score: int   = Field(default=0, description="Local heuristic risk score 0-100")
+    red_flags:       List[str] = Field(default_factory=list)
+
+
+# ───────────────────────────────────────────��─────────────────────────────────
+# /api/v1/ml/status  — Model comparison metrics (Objective 2)
+# ──────────────────────────────────────────────────────────────────────────��──
+
+class ModelMetricsResponse(BaseModel):
+    """Per-algorithm training and evaluation metrics."""
+    name:          str
+    accuracy:      float
+    precision:     float
+    recall:        float
+    f1_score:      float
+    train_time_ms: int
+    infer_us:      int
 
 
 class MlStatusResponse(BaseModel):
-    """
-    Returned by GET /api/v1/ml/status.
-    The Android SettingsScreen uses this to render the model comparison table.
-    """
-    is_trained:    bool              = Field(description="False while training is still in progress")
-    best_model:    str               = Field(description="Name of the model selected by highest F1 score")
-    dataset_size:  int               = Field(ge=0, description="Total training samples used")
-    feature_count: int               = Field(ge=0, description="Number of URL features extracted per sample")
-    models:        List[ModelMetrics] = Field(default_factory=list)
+    """Comparison table for all three trained models."""
+    trained:    bool
+    best_model: str
+    models:     List[ModelMetricsResponse]

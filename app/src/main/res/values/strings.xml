@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">FYP CyberShield</string>
+    <string name="accessibility_service_description">CyberShield monitors messaging and browser apps to detect phishing URLs in real time. No personal message content is stored or transmitted — only URLs are extracted and analysed.</string>
 </resources>

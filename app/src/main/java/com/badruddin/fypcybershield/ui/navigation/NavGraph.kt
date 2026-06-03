@@ -37,19 +37,19 @@ import com.badruddin.fypcybershield.ui.theme.CyberSurface
 import com.badruddin.fypcybershield.ui.theme.CyberTextMuted
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Screen routes
+// Screen routes — sealed for type-safety
 // ─────────────────────────────────────────────────────────────────────────────
 
 sealed class Screen(val route: String) {
     data object Dashboard  : Screen("dashboard")
     data object History    : Screen("history")
-    data object UrlScanner : Screen("url_scanner")
     data object Whitelist  : Screen("whitelist")
+    data object UrlScanner : Screen("url_scanner")
     data object Settings   : Screen("settings")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Bottom navigation items
+// Bottom navigation items descriptor
 // ─────────────────────────────────────────────────────────────────────────────
 
 private data class BottomNavItem(
@@ -61,14 +61,14 @@ private data class BottomNavItem(
 private val bottomNavItems = listOf(
     BottomNavItem(Screen.Dashboard,  "Shield",   Icons.Rounded.Shield),
     BottomNavItem(Screen.History,    "History",  Icons.Rounded.History),
-    BottomNavItem(Screen.UrlScanner, "URL Scan", Icons.Rounded.Language),
     BottomNavItem(Screen.Whitelist,  "Whitelist",Icons.Rounded.VerifiedUser),
+    BottomNavItem(Screen.UrlScanner, "URL Scan", Icons.Rounded.Language),
     BottomNavItem(Screen.Settings,   "Settings", Icons.Rounded.Settings)
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// NavGraph
-// ─────────────────────────────────────────────────────────────────────────────
+// NavGraph — root composable wired with Scaffold + bottom nav
+// ─────────────────────────────────────────────────────────────────���───────────
 
 @Composable
 fun NavGraph(navController: NavHostController) {
@@ -82,6 +82,8 @@ fun NavGraph(navController: NavHostController) {
                 currentRoute = currentRoute,
                 onItemClick  = { item ->
                     navController.navigate(item.screen.route) {
+                        // Pop up to the start destination so the back-stack
+                        // doesn't grow unboundedly on repeated tab taps
                         popUpTo(navController.graph.findStartDestination().id) {
                             saveState = true
                         }
@@ -120,12 +122,12 @@ fun NavGraph(navController: NavHostController) {
                 ScanHistoryScreen()
             }
 
-            composable(Screen.UrlScanner.route) {
-                UrlScannerScreen()
-            }
-
             composable(Screen.Whitelist.route) {
                 WhitelistScreen()
+            }
+
+            composable(Screen.UrlScanner.route) {
+                UrlScannerScreen()
             }
 
             composable(Screen.Settings.route) {
@@ -158,13 +160,13 @@ private fun CyberBottomNav(
                     Icon(
                         imageVector        = item.icon,
                         contentDescription = item.label,
-                        modifier           = Modifier.size(22.dp)
+                        modifier           = Modifier.size(20.dp)
                     )
                 },
                 label = {
                     Text(
                         text       = item.label,
-                        fontSize   = 10.sp,
+                        fontSize   = 9.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                     )
                 },

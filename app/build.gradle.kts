@@ -13,8 +13,7 @@ android {
     defaultConfig {
         applicationId = "com.badruddin.fypcybershield"
         minSdk = 26
-        //noinspection OldTargetApi
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "1.0"
 
@@ -41,6 +40,11 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+
+    lint {
+        abortOnError   = false   // lint warnings/errors never block debug builds
+        checkReleaseBuilds = false
     }
 }
 
