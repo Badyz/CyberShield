@@ -94,6 +94,12 @@ object UrlAnalysisUtils {
         val labels = asciiHost.split('.').filter { it.isNotBlank() }
         val registrableGuess = guessRegistrableDomain(labels)
 
+        // 0) Plain HTTP — phishing sites rarely bother obtaining valid TLS certificates
+        if (normalizedUrl.startsWith("http://", ignoreCase = true)) {
+            score += 15
+            flags += "Uses insecure HTTP (not HTTPS)"
+        }
+
         // 1) IP-based hostname
         if (isIpAddressHost(asciiHost)) {
             score += 35
@@ -171,34 +177,57 @@ object UrlAnalysisUtils {
     private data class BrandHit(val weight: Int, val reason: String)
 
     private fun detectTyposquat(host: String, labels: List<String>): BrandHit? {
-        val flattened = host.replace(".", "")
+        val flattened = host.replace(".", "").replace("-", "")
+
+        // The second-to-last label is the registrable domain name (e.g. "google" in google.com).
+        // If it exactly equals a protected brand, this IS the legitimate brand's own domain —
+        // skip all typosquat checks for that brand to prevent false positives on real sites.
+        val domainLabel = if (labels.size >= 2) labels[labels.size - 2] else labels.firstOrNull() ?: ""
+
+        // Expand labels by also splitting on hyphens, so "paypa1-secure-login"
+        // yields sub-tokens ["paypa1", "secure", "login"] for brand comparison.
+        val allTokens: List<String> = labels + labels.flatMap { it.split("-") }
 
         for (brand in protectedBrands) {
-            // Direct suspicious embedding: e.g. paypal-login-security.example.com
-            if (labels.any { it != brand && it.contains(brand) }) {
+            // Guard: if the registrable domain label exactly IS this brand (raw, unmodified),
+            // the URL is on the real brand's own domain — skip all checks for this brand.
+            // e.g. google.com → domainLabel="google" → skip "google" brand checks entirely.
+            if (domainLabel == brand) continue
+
+            // 1) Direct exact embedding in a non-registrable label:
+            //    e.g. paypal-login-security.example.com  or  googlepayment-secure.badsite.com
+            if (allTokens.any { token -> token != brand && token.contains(brand) }) {
                 return BrandHit(
                     weight = 20,
-                    reason = "Brand keyword embedded in subdomain ($brand)"
+                    reason = "Brand keyword embedded in hostname ($brand)"
                 )
             }
 
-            // Homoglyph-ish / typo distance on label tokens
-            val closeLabel = labels.firstOrNull { label ->
-                label != brand &&
-                    label.length in (brand.length - 2)..(brand.length + 2) &&
-                    levenshteinDistance(normalizeForBrandCompare(label), brand) in 1..2
+            // 2) Homoglyph / typo distance on individual tokens (whole labels AND
+            //    hyphen-split sub-tokens). Include distance 0 AFTER normalization
+            //    because that means the token IS the brand spelled with lookalikes
+            //    (e.g. "paypa1" → normalised → "paypal" → distance 0 = homoglyph hit).
+            val closeToken = allTokens.firstOrNull { token ->
+                token != brand &&
+                    token.length in (brand.length - 2)..(brand.length + 2) &&
+                    levenshteinDistance(normalizeForBrandCompare(token), brand) in 0..2
             }
-            if (closeLabel != null) {
+            if (closeToken != null) {
                 return BrandHit(
                     weight = 35,
-                    reason = "Possible typo-squatting of major brand ($closeLabel ~ $brand)"
+                    reason = "Possible typo-squatting of major brand ($closeToken ~ $brand)"
                 )
             }
 
-            // Flattened combo tricks like paypa1support-secure
-            if (flattened != brand &&
+            // 3) Flattened-host combo tricks (no dots, no hyphens): paypa1securelogin
+            //    Guard: flattened must NOT start with the exact brand — that would mean the
+            //    host IS the brand domain (already excluded by domainLabel check above, but
+            //    an extra safety net here prevents false positives on edge cases).
+            val flatNorm = normalizeForBrandCompare(flattened.take(brand.length))
+            if (flatNorm != brand &&
+                flattened.length > brand.length &&
                 flattened.contains(brand.take(min(brand.length, 5))) &&
-                levenshteinDistance(normalizeForBrandCompare(flattened.take(brand.length)), brand) in 1..2
+                levenshteinDistance(flatNorm, brand) in 0..2
             ) {
                 return BrandHit(
                     weight = 25,

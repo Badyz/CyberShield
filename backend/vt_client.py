@@ -24,9 +24,11 @@ shared Redis sorted-set (e.g. via aioredis).
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from typing import Optional
 
 import httpx
@@ -326,6 +328,192 @@ async def scan_hash(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# VirusTotal URL scanning
+# ─────────────────────────────────────────────────────────────────────────────
+
+VT_URL_GUI = "https://www.virustotal.com/gui/url"
+
+
+@dataclass
+class UrlVtResult:
+    """
+    Structured result from a VirusTotal URL analysis.
+
+    Fields
+    ------
+    malicious       : AV engines that flagged the URL as malicious.
+    suspicious      : Engines flagging it as suspicious.
+    harmless        : Engines that cleared it.
+    undetected      : Engines with no verdict.
+    total           : Sum of all engines.
+    threat_score    : Weighted score [0, 100].
+    verdict         : "PHISHING", "SUSPICIOUS", or "SAFE".
+    confidence      : Model confidence [0, 1].
+    vt_permalink    : Link to the VT report page.
+    queued_wait_secs: Seconds spent in the rate-limit queue.
+    analysis_note   : "Cached result" | "Fresh analysis".
+    """
+    malicious       : int
+    suspicious      : int
+    harmless        : int
+    undetected      : int
+    total           : int
+    threat_score    : float
+    verdict         : str
+    confidence      : float
+    vt_permalink    : str
+    queued_wait_secs: float
+    analysis_note   : str = "Cached result"
+
+
+def _url_id(url: str) -> str:
+    """VT URL identifier: URL-safe base64 of the URL string, no padding."""
+    return base64.urlsafe_b64encode(url.encode()).rstrip(b"=").decode()
+
+
+def _compute_url_verdict(
+    malicious: int, suspicious: int, harmless: int, undetected: int
+) -> tuple:
+    """Return (threat_score, verdict, confidence) from raw engine counts."""
+    total = malicious + suspicious + harmless + undetected
+    if total == 0:
+        return 0.0, "SAFE", 0.5
+
+    threat_score = round((malicious * 1.0 + suspicious * 0.5) / total * 100.0, 2)
+
+    if malicious > 0 or threat_score >= 30.0:
+        verdict    = "PHISHING"
+        confidence = round(min(0.99, max(0.55, threat_score / 100.0)), 4)
+    elif suspicious > 0 or threat_score >= 5.0:
+        verdict    = "SUSPICIOUS"
+        confidence = round(min(0.99, max(0.55, (threat_score + 50.0) / 100.0)), 4)
+    else:
+        verdict    = "SAFE"
+        confidence = round(min(0.99, max(0.50, harmless / total)), 4)
+
+    return threat_score, verdict, confidence
+
+
+def _build_url_vt_result(
+    stats: dict, url: str, url_id: str, waited: float, note: str
+) -> "UrlVtResult":
+    mal   = int(stats.get("malicious",  0))
+    sus   = int(stats.get("suspicious", 0))
+    harm  = int(stats.get("harmless",   0))
+    undet = int(stats.get("undetected", 0))
+    total = mal + sus + harm + undet
+
+    score, verdict, conf = _compute_url_verdict(mal, sus, harm, undet)
+
+    logger.info(
+        "VT URL [%s]: verdict=%s  score=%.1f%%  "
+        "mal=%d  sus=%d  harm=%d  undet=%d  total=%d  [%s]",
+        url[:50], verdict, score, mal, sus, harm, undet, total, note,
+    )
+
+    return UrlVtResult(
+        malicious        = mal,
+        suspicious       = sus,
+        harmless         = harm,
+        undetected       = undet,
+        total            = total,
+        threat_score     = score,
+        verdict          = verdict,
+        confidence       = conf,
+        vt_permalink     = f"{VT_URL_GUI}/{url_id}",
+        queued_wait_secs = waited,
+        analysis_note    = note,
+    )
+
+
+async def scan_url_vt(url: str) -> "UrlVtResult":
+    """
+    Scan a URL via the VirusTotal v3 API.
+
+    Flow
+    ────
+    1. GET /urls/{id}  — instant cache hit if VT has seen this URL before.
+    2. If 404: POST /urls to submit for analysis (1 API call), then poll
+       GET /analyses/{id} once after 5 s.
+    3. If still not completed → raise VirusTotalUrlNotReadyError so the
+       caller can fall back to the ML model.
+
+    Each HTTP call consumes one slot from the shared rate_limiter.
+    Worst-case: 3 slots (GET cache + POST submit + GET analysis).
+    """
+    uid     = _url_id(url)
+    headers = {**HTTP_HEADERS, "x-apikey": settings.vt_api_key}
+
+    waited = await rate_limiter.wait_for_slot()
+
+    try:
+        async with httpx.AsyncClient(timeout=VT_TIMEOUT) as client:
+
+            # ── Try cached result ────────────────────────────────────────────
+            resp = await client.get(f"{VT_BASE_URL}/urls/{uid}", headers=headers)
+
+            if resp.status_code == 200:
+                attrs = resp.json()["data"]["attributes"]
+                stats = attrs.get("last_analysis_stats", {})
+                return _build_url_vt_result(stats, url, uid, waited, "Cached result")
+
+            # ── URL not yet in VT — submit and poll once ─────────────────────
+            if resp.status_code == 404:
+                logger.info("VT URL not cached — submitting: %s…", url[:60])
+
+                waited2 = await rate_limiter.wait_for_slot()
+                submit  = await client.post(
+                    f"{VT_BASE_URL}/urls",
+                    headers = headers,
+                    data    = {"url": url},
+                )
+                if submit.status_code not in (200, 201):
+                    raise VirusTotalServerError(
+                        f"VT URL submission failed (HTTP {submit.status_code})."
+                    )
+
+                analysis_id = submit.json()["data"]["id"]
+                logger.info("VT URL submitted — analysis=%s.  Polling in 5 s …", analysis_id)
+
+                await asyncio.sleep(5)
+
+                waited3   = await rate_limiter.wait_for_slot()
+                poll_resp = await client.get(
+                    f"{VT_BASE_URL}/analyses/{analysis_id}",
+                    headers = headers,
+                )
+
+                if poll_resp.status_code == 200:
+                    adata  = poll_resp.json()["data"]["attributes"]
+                    if adata.get("status") == "completed":
+                        stats = adata.get("stats", {})
+                        return _build_url_vt_result(
+                            stats, url, uid,
+                            waited + waited2 + waited3,
+                            "Fresh analysis",
+                        )
+                    logger.info("VT analysis status='%s' — not ready.", adata.get("status"))
+
+                raise VirusTotalUrlNotReadyError(
+                    "URL submitted to VirusTotal — analysis not ready yet. "
+                    "Please try again in ~60 seconds."
+                )
+
+            if resp.status_code == 401:
+                raise VirusTotalAuthError("VT rejected the API key (HTTP 401).")
+            if resp.status_code == 429:
+                raise VirusTotalRateLimitError("VT rate limit exceeded (HTTP 429).")
+            if resp.status_code >= 500:
+                raise VirusTotalServerError(f"VT server error (HTTP {resp.status_code}).")
+            raise VirusTotalServerError(f"Unexpected VT response (HTTP {resp.status_code}).")
+
+    except httpx.TimeoutException as exc:
+        raise VirusTotalNetworkError(f"VT URL scan timed out after {VT_TIMEOUT}s.") from exc
+    except httpx.RequestError as exc:
+        raise VirusTotalNetworkError(f"Network error reaching VT: {exc}") from exc
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Custom exceptions
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -351,3 +539,7 @@ class VirusTotalNetworkError(VirusTotalError):
 
 class VirusTotalParseError(VirusTotalError):
     """Raised when the VT response body has an unexpected structure."""
+
+
+class VirusTotalUrlNotReadyError(VirusTotalError):
+    """Raised when a URL was submitted to VT but the analysis is not complete yet."""

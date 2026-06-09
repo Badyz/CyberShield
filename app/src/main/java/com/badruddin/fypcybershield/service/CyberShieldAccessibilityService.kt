@@ -8,6 +8,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Intent
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
@@ -23,30 +24,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import android.content.Intent
 
 /**
  * Interception Module — URL Accessibility Service.
  *
  * Architecture role:
- *   "The AccessibilityService — a privileged Android component — reads the screen
- *    content and identifies the URL string embedded in the message text."
+ *   "The AccessibilityService reads screen content from MIM apps (WhatsApp,
+ *    Telegram, Signal, SMS) and identifies embedded URL strings in real time."
  *
- * This service:
- *  1. Listens to [AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED] and
- *     [AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED] from supported MIM apps
- *     (WhatsApp, Telegram, Signal, SMS, Chrome).
- *  2. Extracts URL tokens from the event text using [UrlAnalysisUtils.extractUrl].
- *  3. Runs a fast local heuristic check first (no network, instant).
- *  4. If the URL looks suspicious, POSTs it to `/api/v1/scan/url` for full ML classification.
- *  5. If the ML model classifies "PHISHING":
- *     a. Fires a high-priority system notification with the warning.
- *     b. Shows a Toast: "Caution: Suspected Phishing Link".
+ * Pipeline (pure ML — no heuristic scoring):
+ *  1. Listen to [AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED] and
+ *     [AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED] from supported apps.
+ *  2. Extract the first URL token from the event text.
+ *  3. Throttle: skip the same URL if scanned within the last 10 seconds.
+ *  4. POST the URL to `/api/v1/scan/url` for ML classification (RF/LR/SVM).
+ *  5. Act on the ML verdict:
+ *     - PHISHING  → high-priority notification + Toast
+ *     - SUSPICIOUS → medium-priority notification
+ *     - SAFE       → silent (no alert)
+ *  6. If the backend is unreachable: show a one-time "Server offline" notification
+ *     and do NOT fall back to a heuristic (pure ML design).
  *
  * NOTE: Uses EntryPointAccessors (not @AndroidEntryPoint) because
- * AccessibilityService is created by the Android system before Hilt's
- * activity component graph is ready — direct @Inject would throw
- * UninitializedPropertyAccessException on some OEM ROMs.
+ * AccessibilityService is started by the Android OS before Hilt's component
+ * graph is fully ready — direct @Inject would crash on some OEM ROMs.
  *
  * ### How to enable (user must do this once):
  *   Settings → Accessibility → Installed Services → CyberShield → Enable
@@ -54,8 +55,9 @@ import android.content.Intent
 class CyberShieldAccessibilityService : AccessibilityService() {
 
     /**
-     * Lazily obtained via EntryPointAccessors so we don't crash if the
-     * Application hasn't fully initialised yet when the system binds us.
+     * Lazily obtained via EntryPointAccessors — safe even if Hilt isn't ready yet.
+     * Returns null if the Application component is unavailable; the pipeline
+     * handles the null case gracefully.
      */
     private val apiService: CyberShieldApiService? by lazy {
         runCatching {
@@ -67,30 +69,32 @@ class CyberShieldAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** Throttle: track the last URL we already scanned to avoid duplicate calls. */
-    private var lastScannedUrl: String = ""
-    private var lastScanTimeMs: Long = 0L
+    /** Throttle: skip re-scanning the same URL within 10 seconds. */
+    private var lastScannedUrl  = ""
+    private var lastScanTimeMs  = 0L
+
+    /** Suppress repeated "server offline" alerts to avoid notification spam. */
+    private var serverOfflineNotifiedAt = 0L
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        // Configure programmatically (also declared in res/xml/accessibility_service_config.xml)
         serviceInfo = serviceInfo?.apply {
-            eventTypes = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
-                         AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+            eventTypes   = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                           AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            packageNames = MONITORED_PACKAGES
-            notificationTimeout = 300L  // ms between repeated events
+            flags        = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                           AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            packageNames        = MONITORED_PACKAGES
+            notificationTimeout = 300L
         }
         ensureNotificationChannel()
-        Log.i(TAG, "CyberShield AccessibilityService connected — monitoring: ${MONITORED_PACKAGES.joinToString()}")
+        Log.i(TAG, "Accessibility service connected — monitoring: ${MONITORED_PACKAGES.joinToString()}")
     }
 
     override fun onInterrupt() {
-        Log.w(TAG, "AccessibilityService interrupted")
+        Log.w(TAG, "Accessibility service interrupted")
     }
 
     override fun onDestroy() {
@@ -103,10 +107,9 @@ class CyberShieldAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
 
-        // Collect all text from the event node tree
+        // Collect text from the event node and its immediate children
         val rawText = buildString {
             event.text.forEach { append(it).append(' ') }
-            // Also crawl the source node for any text children
             event.source?.let { node ->
                 for (i in 0 until node.childCount) {
                     node.getChild(i)?.text?.let { append(it).append(' ') }
@@ -116,74 +119,56 @@ class CyberShieldAccessibilityService : AccessibilityService() {
 
         if (rawText.isBlank()) return
 
-        // Extract the first URL from the text block
+        // Extract the first URL token — uses only the regex extractor, not scoring
         val url = UrlAnalysisUtils.extractUrl(rawText) ?: return
 
-        // Throttle: skip if this exact URL was already processed within 10 seconds
+        // Throttle: don't re-scan the exact same URL within 10 s
         val now = System.currentTimeMillis()
         if (url == lastScannedUrl && (now - lastScanTimeMs) < 10_000L) return
-
         lastScannedUrl = url
         lastScanTimeMs = now
 
         Log.d(TAG, "URL detected in ${event.packageName}: $url")
-
-        analyseUrl(url)
+        analyseUrlWithMl(url)
     }
 
-    // ── URL analysis pipeline ──────────────────────────────────────────────────
+    // ── Pure ML URL analysis pipeline ─────────────────────────────────────────
 
-    private fun analyseUrl(url: String) {
+    private fun analyseUrlWithMl(url: String) {
         serviceScope.launch {
+            val api = apiService
+            if (api == null) {
+                Log.w(TAG, "Hilt API service unavailable — cannot scan: $url")
+                notifyServerOffline()
+                return@launch
+            }
+
             try {
-                // Step 1: Fast local heuristic (no network — instant feedback)
-                val localResult = UrlAnalysisUtils.analyzeUrlRisk(url)
-                Log.d(TAG, "Local heuristic → score=${localResult.riskScore}  flags=${localResult.redFlags}")
-
-                // If local score is clearly safe, skip the network call
-                if (localResult.riskScore < 20) return@launch
-
-                // Step 2: Full ML classification via backend (if available)
-                val api = apiService
-                if (api == null) {
-                    // Hilt injection unavailable — fall back to heuristic-only
-                    Log.w(TAG, "API service not available, using heuristic-only for: $url")
-                    if (localResult.riskScore >= 60) {
-                        notifyPhishingUrl(url, localResult.riskScore)
-                        showToastOnMain("⚠ Caution: Suspected Phishing Link (offline check)")
-                    }
-                    return@launch
-                }
-
-                val response = api.scanUrl(UrlScanRequest(url = url))
+                val response   = api.scanUrl(UrlScanRequest(url = url))
                 val prediction = response.prediction.uppercase()
                 val confidence = (response.confidence * 100).toInt()
 
-                Log.i(TAG, "ML verdict for $url: $prediction ($confidence% confidence)")
+                Log.i(TAG, "ML verdict: $prediction ($confidence%) for $url")
 
                 when (prediction) {
                     "PHISHING" -> {
                         notifyPhishingUrl(url, confidence)
-                        showToastOnMain("⚠ Caution: Suspected Phishing Link")
+                        showToastOnMain("⚠ Phishing link detected! Do not click.")
                     }
                     "SUSPICIOUS" -> {
-                        if (localResult.riskScore >= 50) {
-                            notifySuspiciousUrl(url, localResult.riskScore)
-                        }
+                        notifySuspiciousUrl(url, confidence)
                     }
+                    // "SAFE" / anything else → silent, no alert
                 }
 
             } catch (e: Exception) {
-                // Network unavailable — fall back to local heuristic only
-                Log.w(TAG, "Backend unreachable, using local heuristic only: ${e.message}")
-                val localResult = UrlAnalysisUtils.analyzeUrlRisk(url)
-                if (localResult.riskScore >= 70) {
-                    notifyPhishingUrl(url, localResult.riskScore)
-                    showToastOnMain("⚠ Caution: Suspected Phishing Link (offline check)")
-                }
+                Log.w(TAG, "Backend scan failed for $url: ${e.message}")
+                notifyServerOffline()
             }
         }
     }
+
+    // ── Helper ─────────────────────────────────────────────────────────────────
 
     private fun showToastOnMain(message: String) {
         serviceScope.launch(Dispatchers.Main) {
@@ -197,8 +182,8 @@ class CyberShieldAccessibilityService : AccessibilityService() {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
     private fun notifyPhishingUrl(url: String, confidence: Int) {
-        val truncatedUrl = if (url.length > 60) url.take(57) + "…" else url
-        val mainIntent = PendingIntent.getActivity(
+        val truncated = if (url.length > 60) url.take(57) + "…" else url
+        val tap = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -206,19 +191,19 @@ class CyberShieldAccessibilityService : AccessibilityService() {
         val notification = NotificationCompat.Builder(this, CHANNEL_PHISHING)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle("🛡 Phishing Link Detected!")
-            .setContentText("Caution: Suspected Phishing Link")
+            .setContentText("ML confidence: $confidence% — do NOT click this link.")
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText(
-                        "A URL in your messages has been identified as a phishing attempt.\n\n" +
-                        "URL: $truncatedUrl\n" +
-                        "Confidence: $confidence%\n\n" +
-                        "Do NOT click this link."
+                        "A URL in your messages has been classified as PHISHING by the ML model.\n\n" +
+                        "URL: $truncated\n" +
+                        "ML Confidence: $confidence%\n\n" +
+                        "Do NOT tap or share this link."
                     )
             )
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setDefaults(Notification.DEFAULT_ALL)
-            .setContentIntent(mainIntent)
+            .setContentIntent(tap)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .build()
@@ -226,15 +211,19 @@ class CyberShieldAccessibilityService : AccessibilityService() {
         notificationManager().notify(NOTIFICATION_PHISHING_ID, notification)
     }
 
-    private fun notifySuspiciousUrl(url: String, riskScore: Int) {
-        val truncatedUrl = if (url.length > 60) url.take(57) + "…" else url
+    private fun notifySuspiciousUrl(url: String, confidence: Int) {
+        val truncated = if (url.length > 60) url.take(57) + "…" else url
         val notification = NotificationCompat.Builder(this, CHANNEL_PHISHING)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("⚠ Suspicious Link Detected")
-            .setContentText("Risk score: $riskScore/100 — proceed with caution")
+            .setContentText("ML confidence: $confidence% — verify before clicking.")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("URL: $truncatedUrl\nRisk score: $riskScore/100\nVerify this link before clicking.")
+                    .bigText(
+                        "URL: $truncated\n" +
+                        "ML Confidence: $confidence%\n\n" +
+                        "This link may be suspicious. Verify it before tapping."
+                    )
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -243,14 +232,34 @@ class CyberShieldAccessibilityService : AccessibilityService() {
         notificationManager().notify(NOTIFICATION_SUSPICIOUS_ID, notification)
     }
 
+    /**
+     * Throttled "server offline" notification — fires at most once every 5 minutes
+     * to avoid spamming the user when the backend is down.
+     */
+    private fun notifyServerOffline() {
+        val now = System.currentTimeMillis()
+        if (now - serverOfflineNotifiedAt < 5 * 60 * 1_000L) return
+        serverOfflineNotifiedAt = now
+
+        val notification = NotificationCompat.Builder(this, CHANNEL_PHISHING)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("CyberShield — Backend Offline")
+            .setContentText("URL scanning unavailable. Start the Python server to enable real-time ML protection.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        notificationManager().notify(NOTIFICATION_OFFLINE_ID, notification)
+    }
+
     private fun ensureNotificationChannel() {
         notificationManager().createNotificationChannel(
             NotificationChannel(
                 CHANNEL_PHISHING,
-                "Phishing Alerts",
+                "Phishing & URL Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Alerts when a phishing or suspicious URL is detected in messages"
+                description = "Real-time alerts when a phishing or suspicious URL is detected in messages"
                 enableVibration(true)
                 enableLights(true)
             }
@@ -262,25 +271,23 @@ class CyberShieldAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "CyberShieldA11y"
 
-        const val CHANNEL_PHISHING       = "cybershield_phishing"
+        const val CHANNEL_PHISHING          = "cybershield_phishing"
         private const val NOTIFICATION_PHISHING_ID   = 2001
         private const val NOTIFICATION_SUSPICIOUS_ID = 2002
+        private const val NOTIFICATION_OFFLINE_ID    = 2003
 
-        /**
-         * Package names of apps whose screen content will be monitored.
-         * The AccessibilityService only receives events from these packages.
-         */
+        /** Apps whose on-screen text content will be monitored. */
         val MONITORED_PACKAGES = arrayOf(
-            "com.whatsapp",                      // WhatsApp
-            "org.telegram.messenger",            // Telegram
-            "org.thoughtcrime.securesms",        // Signal
-            "com.google.android.apps.messaging", // Google Messages
-            "com.samsung.android.messaging",     // Samsung Messages
-            "com.android.mms",                   // AOSP Messages
-            "com.android.chrome",                // Chrome browser
-            "org.mozilla.firefox",               // Firefox
-            "com.sec.android.app.sbrowser",      // Samsung Internet
-            "co.uk.nothing.launcher",            // Nothing Launcher
+            "com.whatsapp",                       // WhatsApp
+            "org.telegram.messenger",             // Telegram
+            "org.thoughtcrime.securesms",         // Signal
+            "com.google.android.apps.messaging",  // Google Messages
+            "com.samsung.android.messaging",      // Samsung Messages
+            "com.android.mms",                    // AOSP Messages
+            "com.android.chrome",                 // Chrome
+            "org.mozilla.firefox",                // Firefox
+            "com.sec.android.app.sbrowser",       // Samsung Internet
+            "co.uk.nothing.launcher",             // Nothing Launcher
         )
     }
 }

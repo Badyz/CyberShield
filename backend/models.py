@@ -190,16 +190,30 @@ class UrlScanRequest(BaseModel):
 
 class UrlScanResponse(BaseModel):
     """
-    Classification result from the ML phishing detector.
+    Classification result from the URL phishing detector.
+
+    The primary verdict comes from VirusTotal when available, or from the ML
+    model as a fallback.  All `vt_*` fields are None when VT was not used.
+
     Mirrors the Kotlin UrlScanResponse DTO exactly.
     """
     url:             str
-    prediction:      str   = Field(description='"PHISHING" or "SAFE"')
+    prediction:      str   = Field(description='"PHISHING", "SUSPICIOUS", or "SAFE"')
     confidence:      float = Field(ge=0.0, le=1.0)
     model_used:      str
     features:        dict  = Field(description="Extracted feature key→value map")
     heuristic_score: int   = Field(default=0, description="Local heuristic risk score 0-100")
     red_flags:       List[str] = Field(default_factory=list)
+
+    # ── VirusTotal URL engine counts (None when VT was not consulted) ─────────
+    vt_malicious:    Optional[int]   = Field(default=None, description="Engines that flagged URL as malicious")
+    vt_suspicious:   Optional[int]   = Field(default=None, description="Engines that flagged URL as suspicious")
+    vt_harmless:     Optional[int]   = Field(default=None, description="Engines that cleared the URL")
+    vt_undetected:   Optional[int]   = Field(default=None, description="Engines with no verdict")
+    vt_total:        Optional[int]   = Field(default=None, description="Total engines consulted")
+    vt_threat_score: Optional[float] = Field(default=None, description="Weighted threat score from VT [0-100]")
+    vt_permalink:    Optional[str]   = Field(default=None, description="VirusTotal report URL")
+    vt_note:         Optional[str]   = Field(default=None, description='"Cached result" | "Fresh analysis" | reason VT was skipped')
 
 
 # ───────────────────────────────────────────��─────────────────────────────────

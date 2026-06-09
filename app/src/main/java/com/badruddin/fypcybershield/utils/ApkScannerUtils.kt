@@ -3,11 +3,13 @@ package com.badruddin.fypcybershield.utils
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 import java.security.MessageDigest
 
 /**
@@ -93,6 +95,58 @@ object ApkScannerUtils {
             return@withContext null
         }
     }
+
+    /**
+     * SHA-256 hash from an [InputStream] — used when the APK is accessed via a
+     * content URI (e.g. from DownloadManager) rather than a plain file path.
+     *
+     * The caller is responsible for closing the stream; this function will NOT
+     * close it. Typical usage:
+     *   context.contentResolver.openInputStream(uri)?.use { calculateSha256FromStream(it) }
+     *
+     * @param inputStream Open, readable InputStream positioned at the start of the file.
+     * @return 64-character lowercase hex SHA-256 string, or null on error.
+     */
+    suspend fun calculateSha256FromStream(inputStream: InputStream): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(8192)
+                var bytesRead: Int
+                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                    digest.update(buffer, 0, bytesRead)
+                }
+                val hashBytes = digest.digest()
+                val sb = StringBuilder(hashBytes.size * 2)
+                for (b in hashBytes) {
+                    val hex = Integer.toHexString(0xff and b.toInt())
+                    if (hex.length == 1) sb.append('0')
+                    sb.append(hex)
+                }
+                sb.toString()
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /**
+     * Convenience wrapper: compute SHA-256 from a content [Uri] using [ContentResolver].
+     * Internally calls [calculateSha256FromStream].
+     *
+     * @param context   Application context (to access ContentResolver).
+     * @param uri       Content URI pointing to the APK file.
+     * @return 64-character lowercase hex SHA-256 string, or null if the URI cannot be opened.
+     */
+    suspend fun calculateSha256FromUri(context: Context, uri: Uri): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    calculateSha256FromStream(stream)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
 
     /**
      * Extract the list of permissions declared in an APK file's AndroidManifest.xml.

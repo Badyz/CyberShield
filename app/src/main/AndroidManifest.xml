@@ -136,6 +136,21 @@
             </intent-filter>
         </receiver>
 
+        <!-- ── Interception Module: DownloadManager broadcast receiver ──────── -->
+        <!--
+            Receives ACTION_DOWNLOAD_COMPLETE from the Android DownloadManager.
+            This is the reliable cross-device APK interception mechanism — it fires
+            for every file downloaded via Chrome, Firefox, stock browser, etc.
+            without requiring MANAGE_EXTERNAL_STORAGE permission.
+        -->
+        <receiver
+            android:name=".service.DownloadCompleteReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

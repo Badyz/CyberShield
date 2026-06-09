@@ -85,6 +85,31 @@ _SHORTENERS  = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "is.gd", "ow.ly",
 _PHISH_TERMS = {"login", "verify", "secure", "account", "update", "billing",
                 "password", "wallet", "unlock", "confirm", "auth", "signin"}
 
+# Two-part TLDs: mirror of _MULTI_PART_TLDS in main.py
+_MULTI_PART_TLDS = {
+    "edu.my", "gov.my", "com.my", "net.my", "org.my", "ac.my",
+    "co.uk", "ac.uk", "gov.uk", "org.uk", "net.uk", "sch.uk",
+    "com.au", "edu.au", "gov.au", "net.au", "org.au",
+    "com.sg", "edu.sg", "gov.sg", "net.sg",
+    "co.nz", "ac.nz", "govt.nz", "org.nz",
+    "co.za", "ac.za", "gov.za",
+    "co.in", "edu.in", "gov.in", "net.in",
+    "com.ph", "edu.ph", "gov.ph",
+    "com.bd", "edu.bd", "gov.bd",
+    "com.br", "edu.br", "gov.br",
+    "co.jp", "ac.jp", "go.jp",
+    "com.cn", "edu.cn", "gov.cn",
+}
+
+
+def _subdomain_count(labels: list) -> int:
+    """Count subdomains correctly, accounting for two-part TLDs (.edu.my, .co.uk …)."""
+    if len(labels) < 2:
+        return 0
+    two_part = ".".join(labels[-2:]).lower()
+    tld_parts = 2 if two_part in _MULTI_PART_TLDS else 1
+    return max(0, len(labels) - 1 - tld_parts)
+
 # Candidate column names for URL / label auto-detection (lower-cased).
 _URL_COL_CANDIDATES   = ["url", "urls", "domain", "website", "link", "uri"]
 _LABEL_COL_CANDIDATES = ["label", "status", "type", "class", "result",
@@ -164,15 +189,20 @@ def extract_features(url: str) -> List[float]:
         reg_dom = ".".join(labels[-2:]) if len(labels) >= 2 else host
         url_low = url.lower()
 
+        # Use base URL length (scheme + host + path, no query/fragment) so that
+        # legitimate long query strings (e.g. Google Search) don't inflate the
+        # feature and cause false-positive phishing predictions.
+        base_url   = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+
         return [
             float(int(url_low.startswith("https://"))),                  # is_https
             float(int(bool(_IP_RE.match(host)))),                        # has_ip_in_domain
             float(int("@" in url)),                                      # has_at_symbol
             float(int("//" in (parsed.path or ""))),                     # has_double_slash
-            float(max(0, len(labels) - 2)),                              # subdomain_count
+            float(_subdomain_count(labels)),                             # subdomain_count
             float(int("-" in host)),                                     # has_hyphen_in_domain
             float(len(host)),                                            # domain_length
-            float(len(url)),                                             # url_length
+            float(len(base_url)),                                        # url_length (base only)
             float(int(any(t in url_low for t in _PHISH_TERMS))),         # has_suspicious_path
             float(int(reg_dom in _SHORTENERS)),                          # is_url_shortener
         ]

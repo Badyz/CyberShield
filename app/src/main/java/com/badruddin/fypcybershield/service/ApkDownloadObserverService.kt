@@ -30,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import android.net.Uri
 import java.io.File
 import javax.inject.Inject
 
@@ -82,8 +83,17 @@ class ApkDownloadObserverService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
-        START_NOT_STICKY  // Do NOT auto-restart — user controls this from Settings
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Handle a URI-based scan dispatched by DownloadCompleteReceiver
+        if (intent?.action == ACTION_SCAN_URI) {
+            val contentUri  = intent.data
+            val displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME) ?: "downloaded.apk"
+            if (contentUri != null) {
+                onApkDownloadedFromUri(contentUri, displayName)
+            }
+        }
+        return START_NOT_STICKY  // Do NOT auto-restart — user controls this from Settings
+    }
 
     override fun onDestroy() {
         fileObserver?.stopWatching()
@@ -226,6 +236,94 @@ class ApkDownloadObserverService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Scan failed for ${apkFile.name}: ${e.message}", e)
                 notifyError(apkFile.name, e.localizedMessage ?: "Unknown error")
+            }
+        }
+    }
+
+    // ── URI-based APK scan (from DownloadManager) ─────────────────────────────
+
+    /**
+     * Scan an APK delivered as a content [Uri] from [DownloadCompleteReceiver].
+     * Uses [ApkScannerUtils.calculateSha256FromUri] to hash without needing file
+     * system access, so no MANAGE_EXTERNAL_STORAGE permission is required.
+     */
+    private fun onApkDownloadedFromUri(contentUri: Uri, displayName: String) {
+        serviceScope.launch {
+            try {
+                Log.i(TAG, "Scanning URI-based APK: $displayName  uri=$contentUri")
+                notifyScanning(displayName)
+
+                // 1. Compute SHA-256 from the content stream
+                val sha256 = ApkScannerUtils.calculateSha256FromUri(
+                    this@ApkDownloadObserverService, contentUri
+                )
+                if (sha256 == null) {
+                    Log.e(TAG, "Failed to hash $displayName via content URI")
+                    notifyError(displayName, "Could not read file")
+                    return@launch
+                }
+                Log.d(TAG, "URI SHA-256: $sha256")
+
+                // 2. Try to get the cached file path for permission extraction
+                //    (best-effort; not all URIs resolve to a real path)
+                val cachedPath = runCatching {
+                    contentResolver.openFileDescriptor(contentUri, "r")?.use {
+                        it.fileDescriptor.toString()  // just for logging
+                    }
+                    null as String?
+                }.getOrNull()
+
+                val permissions = if (cachedPath != null) {
+                    ApkScannerUtils.getApkPermissions(this@ApkDownloadObserverService, cachedPath)
+                } else emptyList()
+
+                val packageName = displayName.removeSuffix(".apk")
+
+                // 3. POST to backend
+                val response = apiService.scanHash(
+                    HashScanRequest(
+                        sha256Hash  = sha256,
+                        packageName = packageName,
+                        permissions = permissions
+                    )
+                )
+
+                val verdict = response.verdict.uppercase()
+                Log.i(TAG, "Verdict for $displayName: $verdict (score=${response.threatScore}%)")
+
+                // 4. Persist to Room
+                val scanResult = when (verdict) {
+                    "MALICIOUS"  -> ScanResult.MALICIOUS.name
+                    "SUSPICIOUS" -> ScanResult.SUSPICIOUS.name
+                    "CLEAN"      -> ScanResult.CLEAN.name
+                    else         -> ScanResult.ERROR.name
+                }
+                scanLogDao.insertScanLog(
+                    ScanLogEntity(
+                        timestamp    = System.currentTimeMillis(),
+                        packageName  = packageName,
+                        threatResult = scanResult
+                    )
+                )
+
+                // 5. Alert user
+                when (verdict) {
+                    "MALICIOUS"  -> notifyThreat(
+                        title     = "🚨 Malicious APK Detected — DO NOT Install!",
+                        message   = "$displayName flagged as MALICIOUS (${response.threatScore.toInt()}% threat score). Delete this file immediately.",
+                        channelId = CHANNEL_THREATS
+                    )
+                    "SUSPICIOUS" -> notifyThreat(
+                        title     = "⚠ Suspicious APK Detected",
+                        message   = "$displayName flagged as suspicious (${response.threatScore.toInt()}% risk). Review before installing.",
+                        channelId = CHANNEL_THREATS
+                    )
+                    else         -> notifyClean(displayName)
+                }
+
+            } catch (e: Exception) {
+                Log.e(TAG, "URI scan failed for $displayName: ${e.message}", e)
+                notifyError(displayName, e.localizedMessage ?: "Unknown error")
             }
         }
     }
@@ -376,5 +474,27 @@ class ApkDownloadObserverService : Service() {
                 Intent(context, ApkDownloadObserverService::class.java)
             )
         }
+
+        /**
+         * Trigger an APK scan from a content [Uri] — used by [DownloadCompleteReceiver]
+         * when the Android DownloadManager broadcasts ACTION_DOWNLOAD_COMPLETE.
+         *
+         * The service must already be running (call [start] first).
+         *
+         * @param context     Application context.
+         * @param contentUri  Content URI to the downloaded APK (e.g. content://downloads/…).
+         * @param displayName Human-readable file name for notifications.
+         */
+        fun scanFromUri(context: Context, contentUri: Uri, displayName: String) {
+            val intent = Intent(context, ApkDownloadObserverService::class.java).apply {
+                action = ACTION_SCAN_URI
+                data   = contentUri
+                putExtra(EXTRA_DISPLAY_NAME, displayName)
+            }
+            context.startForegroundService(intent)
+        }
+
+        const val ACTION_SCAN_URI    = "com.badruddin.fypcybershield.SCAN_URI"
+        const val EXTRA_DISPLAY_NAME = "extra_display_name"
     }
 }

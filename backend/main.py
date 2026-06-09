@@ -64,8 +64,10 @@ from vt_client import (
     VirusTotalParseError,
     VirusTotalRateLimitError,
     VirusTotalServerError,
+    VirusTotalUrlNotReadyError,
     rate_limiter,
     scan_hash,
+    scan_url_vt,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -607,38 +609,34 @@ async def analyse_target(body: AnalyseRequest) -> ThreatDto:
     "/api/v1/scan/url",
     response_model = UrlScanResponse,
     status_code    = status.HTTP_200_OK,
-    summary        = "Classify a URL as phishing or safe using the ML engine",
+    summary        = "Classify a URL using VirusTotal (primary) + ML fallback",
     tags           = ["URL Scanning"],
 )
 async def scan_url(body: UrlScanRequest) -> UrlScanResponse:
     """
-    ML-based phishing URL classifier (Objective 2 — URL Analysis Loop).
+    Phishing URL classifier — 3-layer pipeline (Objective 2).
 
-    ### Flow
-    1. Extract 10 lexical features from the URL string.
-    2. Pass features to the trained best model (RF / LR / SVM).
-    3. Return prediction ("PHISHING" / "SAFE"), confidence, features used,
-       and the local heuristic risk score for comparison.
+    ### Scan pipeline
+    1. **Trusted-domain whitelist** — globally recognised domains (Google, Microsoft …)
+       return SAFE immediately without consuming a VirusTotal API call.
+    2. **VirusTotal URL scan** — queries VT's crowd-sourced database of ~90 AV engines.
+       Returns real engine counts (malicious / suspicious / harmless / undetected),
+       a weighted threat score [0-100], and a direct link to the VT report.
+    3. **ML fallback** — if VT is unreachable, rate-limited, or the analysis is not
+       ready yet, the trained Random Forest / LR / SVM model classifies the URL using
+       10 lexical features. The `model_used` field always tells the client which
+       scanner produced the final result.
     """
-    import urllib.parse
-
     url = body.url.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
 
     features_dict = _extract_url_features(url)
-    feature_vector = list(features_dict.values())
 
-    prediction, confidence = ml_engine.predict(feature_vector)
-
-    # Local heuristic (offline check — independent of ML model)
+    # ── Heuristic red-flag list (computed for every scan, shown in the UI) ────
     heuristic_score = 0
     red_flags: List[str] = []
     try:
-        from urllib.parse import urlparse
-        parsed = urlparse(url)
-        host   = (parsed.hostname or "").lower()
-
         if not url.lower().startswith("https://"):
             heuristic_score += 10
         if features_dict.get("has_ip_in_domain"):
@@ -648,26 +646,86 @@ async def scan_url(body: UrlScanRequest) -> UrlScanResponse:
         if features_dict.get("has_double_slash"):
             heuristic_score += 15; red_flags.append("Double-slash redirect trick")
         if features_dict.get("subdomain_count", 0) >= 4:
-            heuristic_score += 20; red_flags.append(f"Excessive subdomains ({features_dict['subdomain_count']})")
+            heuristic_score += 20
+            red_flags.append(f"Excessive subdomains ({features_dict['subdomain_count']})")
         if features_dict.get("is_url_shortener"):
             heuristic_score += 30; red_flags.append("URL shortener domain")
         if features_dict.get("has_suspicious_path"):
             heuristic_score += 12; red_flags.append("Suspicious path keywords")
         if features_dict.get("url_length", 0) >= 100:
             heuristic_score += 10; red_flags.append("Unusually long URL")
-
         heuristic_score = min(100, heuristic_score)
     except Exception:
         pass
 
+    # ── Layer 1: Trusted-domain whitelist ────────────────────────────────────
+    if _is_trusted_domain(url):
+        logger.info("scan_url: trusted domain → SAFE  [%s]", url[:80])
+        return UrlScanResponse(
+            url             = body.url,
+            prediction      = "SAFE",
+            confidence      = 0.99,
+            model_used      = "TrustedDomainWhitelist",
+            features        = features_dict,
+            heuristic_score = 0,
+            red_flags       = [],
+            vt_note         = "Globally trusted domain — VT scan skipped",
+        )
+
+    # ── Layer 2: VirusTotal URL scan (primary) ───────────────────────────────
+    vt_note = None
+    try:
+        vt = await scan_url_vt(url)
+        logger.info("scan_url: VT verdict=%s  conf=%.2f  [%s]",
+                    vt.verdict, vt.confidence, url[:60])
+        return UrlScanResponse(
+            url             = body.url,
+            prediction      = vt.verdict,
+            confidence      = vt.confidence,
+            model_used      = "VirusTotal",
+            features        = features_dict,
+            heuristic_score = heuristic_score,
+            red_flags       = red_flags,
+            vt_malicious    = vt.malicious,
+            vt_suspicious   = vt.suspicious,
+            vt_harmless     = vt.harmless,
+            vt_undetected   = vt.undetected,
+            vt_total        = vt.total,
+            vt_threat_score = vt.threat_score,
+            vt_permalink    = vt.vt_permalink,
+            vt_note         = vt.analysis_note,
+        )
+
+    except VirusTotalUrlNotReadyError as exc:
+        vt_note = f"VT analysis submitted — try again in ~60 s"
+        logger.info("scan_url: VT not ready — falling back to ML.  %s", exc)
+
+    except (VirusTotalNetworkError, VirusTotalRateLimitError) as exc:
+        vt_note = f"VT unavailable ({type(exc).__name__}) — ML fallback used"
+        logger.warning("scan_url: VT unavailable — falling back to ML.  %s", exc)
+
+    except VirusTotalAuthError as exc:
+        vt_note = "VT API key error — ML fallback used"
+        logger.error("scan_url: VT auth error — falling back to ML.  %s", exc)
+
+    except Exception as exc:
+        vt_note = f"VT error — ML fallback used"
+        logger.error("scan_url: unexpected VT error — falling back to ML.  %s", exc)
+
+    # ── Layer 3: ML fallback ─────────────────────────────────────────────────
+    feature_vector         = list(features_dict.values())
+    prediction, confidence = ml_engine.predict(feature_vector)
+    logger.info("scan_url: ML verdict=%s  conf=%.2f  [%s]",
+                prediction, confidence, url[:60])
     return UrlScanResponse(
         url             = body.url,
         prediction      = prediction,
         confidence      = confidence,
-        model_used      = ml_engine.best_model_name or "heuristic",
+        model_used      = f"ML:{ml_engine.best_model_name or 'heuristic'}",
         features        = features_dict,
         heuristic_score = heuristic_score,
         red_flags       = red_flags,
+        vt_note         = vt_note,
     )
 
 
@@ -712,6 +770,171 @@ _SHORTENERS   = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "is.gd", "ow.ly",
 _PHISH_TERMS  = {"login", "verify", "secure", "account", "update", "billing",
                   "password", "wallet", "unlock", "confirm", "auth", "signin"}
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Trusted domain whitelist
+# ─────────────────────────────────────────────────────────────────────────────
+# Globally recognised, highly reputable domains that the ML model should never
+# flag as phishing.  Any URL whose registered domain matches (or is a subdomain
+# of) one of these entries returns SAFE with 99 % confidence immediately,
+# bypassing the ML classifier.
+#
+# Why this is necessary:
+#   • The ML model relies on lexical features (url_length, subdomain_count …).
+#   • Legitimate sites like Google Search produce very long URLs (query params,
+#     base64-encoded parameters) that accidentally trigger the "long URL =
+#     phishing" heuristic — even though the domain itself is 100 % trustworthy.
+#   • A domain-reputation whitelist is standard practice in every production
+#     phishing-detection system (Symantec, Google Safe Browsing, VirusTotal …).
+
+_TRUSTED_DOMAINS: set[str] = {
+    # ── Search engines & mega-platforms ──────────────────────────────────────
+    "google.com",
+    "youtube.com",
+    "gmail.com",
+    "googlevideo.com",
+    "googleapis.com",
+    "googleusercontent.com",
+    # ── Microsoft ─────────────────────────────────────────────────────────────
+    "microsoft.com",
+    "live.com",
+    "outlook.com",
+    "office.com",
+    "office365.com",
+    "microsoftonline.com",
+    "bing.com",
+    "azure.com",
+    "azureedge.net",
+    # ── Apple ─────────────────────────────────────────────────────────────────
+    "apple.com",
+    "icloud.com",
+    # ── Amazon / AWS ────────────────────────────────────────────��─────────────
+    "amazon.com",
+    "amazonaws.com",
+    "cloudfront.net",
+    # ── Social media ──────────────────────────────────────────────────────────
+    "facebook.com",
+    "fbcdn.net",
+    "instagram.com",
+    "whatsapp.com",
+    "whatsapp.net",
+    "twitter.com",
+    "x.com",
+    "t.co",
+    "linkedin.com",
+    "tiktok.com",
+    "snapchat.com",
+    # ── Developer & productivity ───────────────────────────────────────────────
+    "github.com",
+    "githubusercontent.com",
+    "gitlab.com",
+    "stackoverflow.com",
+    "stackexchange.com",
+    "reddit.com",
+    "redd.it",
+    "wikipedia.org",
+    "wikimedia.org",
+    "medium.com",
+    "notion.so",
+    "dropbox.com",
+    "box.com",
+    "zoom.us",
+    "slack.com",
+    # ── Entertainment & streaming ─────────────────────────────────────────────
+    "netflix.com",
+    "spotify.com",
+    "twitch.tv",
+    "discord.com",
+    "discordapp.com",
+    # ── Finance ───────────────────────────────────────────────────────────────
+    "paypal.com",
+    "stripe.com",
+    # ── CDN & infrastructure ──────────────────────────────────────────────────
+    "cloudflare.com",
+    "akamaized.net",
+    "fastly.net",
+    # ── Malaysian government & education ─────────────────────────────────────
+    "gov.my",
+    "edu.my",
+    "com.my",
+    "uniten.edu.my",
+    "utm.my",
+    "um.edu.my",
+    "upm.edu.my",
+    "ukm.my",
+    "usm.my",
+}
+
+
+def _is_trusted_domain(url: str) -> bool:
+    """
+    Return True if the URL's registered domain (or any exact subdomain thereof)
+    is in the _TRUSTED_DOMAINS whitelist.
+
+    Examples:
+        https://www.google.com/search?q=…  → True   (google.com)
+        https://mail.google.com            → True   (google.com)
+        https://accounts.google.com        → True   (google.com)
+        https://paypa1-secure.evil.com     → False
+    """
+    import urllib.parse
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower().lstrip("www.")
+        # Direct match or subdomain match for every trusted domain
+        return any(
+            host == td or host.endswith("." + td)
+            for td in _TRUSTED_DOMAINS
+        )
+    except Exception:
+        return False
+
+# Two-part country-code / institutional TLDs — e.g. uniten.EDU.MY → TLD is 2 parts
+# so registerable domain = "uniten.edu.my" (3 parts total, not 2).
+_MULTI_PART_TLDS = {
+    # Malaysia
+    "edu.my", "gov.my", "com.my", "net.my", "org.my", "ac.my",
+    # United Kingdom
+    "co.uk", "ac.uk", "gov.uk", "org.uk", "net.uk", "sch.uk",
+    # Australia
+    "com.au", "edu.au", "gov.au", "net.au", "org.au",
+    # Singapore
+    "com.sg", "edu.sg", "gov.sg", "net.sg",
+    # New Zealand
+    "co.nz", "ac.nz", "govt.nz", "org.nz",
+    # South Africa
+    "co.za", "ac.za", "gov.za",
+    # India
+    "co.in", "edu.in", "gov.in", "net.in",
+    # Philippines
+    "com.ph", "edu.ph", "gov.ph",
+    # Bangladesh
+    "com.bd", "edu.bd", "gov.bd",
+    # Brazil
+    "com.br", "edu.br", "gov.br",
+    # Japan
+    "co.jp", "ac.jp", "go.jp",
+    # China
+    "com.cn", "edu.cn", "gov.cn",
+}
+
+
+def _subdomain_count(labels: list) -> int:
+    """
+    Count subdomains correctly, accounting for two-part TLDs (.edu.my, .co.uk …).
+
+    Examples
+    ─────────
+      www.uniten.edu.my   → labels=['www','uniten','edu','my']  → count=1  (only 'www')
+      paypa1.secure.xyz   → labels=['paypa1','secure','xyz']    → count=1
+      mail.google.com     → labels=['mail','google','com']      → count=1
+      www.google.com      → labels=['www','google','com']       → count=1
+      x.y.z.attacker.com  → labels=['x','y','z','attacker','com'] → count=3
+    """
+    if len(labels) < 2:
+        return 0
+    two_part = ".".join(labels[-2:]).lower()
+    tld_parts = 2 if two_part in _MULTI_PART_TLDS else 1
+    return max(0, len(labels) - 1 - tld_parts)
+
 
 def _extract_url_features(url: str) -> dict:
     """
@@ -731,10 +954,14 @@ def _extract_url_features(url: str) -> dict:
         has_ip_in_domain   = int(bool(_IP_RE.match(host)))
         has_at_symbol      = int("@" in url)
         has_double_slash   = int("//" in (parsed.path or ""))
-        subdomain_count    = max(0, len(labels) - 2)
+        subdomain_count    = _subdomain_count(labels)
         has_hyphen         = int("-" in host)
         domain_length      = len(host)
-        url_length         = len(url)
+        # Use base URL length (scheme + host + path only, no query/fragment).
+        # Query strings from legitimate sites (e.g. Google Search) can be very
+        # long and would otherwise inflate this feature incorrectly.
+        base_url           = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        url_length         = len(base_url)
         has_suspicious_path = int(any(t in url_low for t in _PHISH_TERMS))
         is_url_shortener   = int(reg_dom in _SHORTENERS)
 
